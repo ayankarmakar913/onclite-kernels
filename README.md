@@ -6,12 +6,13 @@ Flashable custom **Linux 4.9** kernels for Xiaomi **Redmi 7 / Y3 (`onclite` / `o
 
 ## Downloads
 
-Download the files from the **[Releases page (v1.0.0)](https://github.com/ayankarmakar913/onclite-kernels/releases/tag/v1.0.0)**.
+Download the latest files from the **[Releases page (v2.0.0)](https://github.com/ayankarmakar913/onclite-kernels/releases/tag/v2.0.0)**.
 
 ### Kernel Variants
 
 | Kernel | Android Version | Base Source | Files |
 | --- | --- | --- | --- |
+| **Hyperion Android 17 Kernel** | Android 17 | LineageOS 24.0 (`hadad`, Linux `4.9.337`) | `hyperion-android17-{safe,high,max}.zip` |
 | **Hyperion Kernel** | Android 14–16 | LineageOS 23.2 (`hadad`, Linux `4.9.337`) | `hyperion-kernel-{safe,high,max}.zip` |
 | **Hyperion Android 13 Kernel** | Android 13 | LineageOS 20 (Linux `4.9.337`) | `hyperion-android13-{safe,high,max}.zip` |
 | **Vortex Kernel** | Android 14–16 | Waffle (`sixteen-qpr2`) | `vortex-kernel-{safe,high,max}.zip` |
@@ -26,33 +27,38 @@ Download the files from the **[Releases page (v1.0.0)](https://github.com/ayanka
 
 ### Manager App
 
-- Download **`BakaSU_v4.2.0-rc3_35309-arm64-v8a-release.apk`** from the same [v1.0.0 release](https://github.com/ayankarmakar913/onclite-kernels/releases/tag/v1.0.0).
-- Upstream: [Baka-SU/BakaSU](https://github.com/Baka-SU/BakaSU) (built from CI run [49481745458](https://github.com/Baka-SU/BakaSU/actions/runs/49481745458)).
+- Download **`BakaSU_v1.0.0_35341-arm64-v8a-release.apk`** from the same [v2.0.0 release](https://github.com/ayankarmakar913/onclite-kernels/releases/tag/v2.0.0).
+- Upstream: [Baka-SU/BakaSU](https://github.com/Baka-SU/BakaSU/releases/tag/v1.0.0) (stable `v1.0.0`).
 
-## Features
+## What's New in `v2.0.0` (24/12/2026)
 
-- **BakaSU** (`v4.2.0-rc3`, commit `de80463b`) integrated in-kernel
-- **SuSFS v2.4.0** (JackA1ltman non-GKI 4.9 patches)
+- Upgraded **BakaSU** to stable release **`v1.0.0`** (`5a0e8dd6`) across all kernels
+- Updated **SuSFS 4.9** patches (`JackA1ltman/NonGKI_Kernel_Build_2nd` @ `9cf4a5cf`, `v2.4.0`)
+- Added **Hyperion Android 17 Kernel** (`lineage-24.0` / `hadad` source)
 - **DroidSpaces** container support (namespaces, cgroups, netfilter, overlayfs, SYSVIPC)
 - **CPU & GPU overclocking** (`safe`, `high`, `max`)
 - **AnyKernel3** flashable zip (auto-detects and flashes the `boot` partition)
 
-## Direct Download Links (`v1.0.0`)
+## Direct Download Links (`v2.0.0`)
 
-- Hyperion Kernel (Android 14–16)
-  - [hyperion-kernel-safe.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/hyperion-kernel-safe.zip)
-  - [hyperion-kernel-high.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/hyperion-kernel-high.zip)
-  - [hyperion-kernel-max.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/hyperion-kernel-max.zip)
-- Hyperion Android 13 Kernel (Android 13)
-  - [hyperion-android13-safe.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/hyperion-android13-safe.zip)
-  - [hyperion-android13-high.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/hyperion-android13-high.zip)
-  - [hyperion-android13-max.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/hyperion-android13-max.zip)
-- Vortex Kernel (Waffle base)
-  - [vortex-kernel-safe.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/vortex-kernel-safe.zip)
-  - [vortex-kernel-high.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/vortex-kernel-high.zip)
-  - [vortex-kernel-max.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/vortex-kernel-max.zip)
-- Manager APK
-  - [BakaSU_v4.2.0-rc3_35309-arm64-v8a-release.apk](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v1.0.0/BakaSU_v4.2.0-rc3_35309-arm64-v8a-release.apk)
+- **Hyperion Android 17 Kernel (Android 17)**
+  - [hyperion-android17-safe.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/hyperion-android17-safe.zip)
+  - [hyperion-android17-high.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/hyperion-android17-high.zip)
+  - [hyperion-android17-max.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/hyperion-android17-max.zip)
+- **Hyperion Kernel (Android 14–16)**
+  - [hyperion-kernel-safe.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/hyperion-kernel-safe.zip)
+  - [hyperion-kernel-high.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/hyperion-kernel-high.zip)
+  - [hyperion-kernel-max.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/hyperion-kernel-max.zip)
+- **Hyperion Android 13 Kernel (Android 13)**
+  - [hyperion-android13-safe.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/hyperion-android13-safe.zip)
+  - [hyperion-android13-high.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/hyperion-android13-high.zip)
+  - [hyperion-android13-max.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/hyperion-android13-max.zip)
+- **Vortex Kernel (Waffle base)**
+  - [vortex-kernel-safe.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/vortex-kernel-safe.zip)
+  - [vortex-kernel-high.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/vortex-kernel-high.zip)
+  - [vortex-kernel-max.zip](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/vortex-kernel-max.zip)
+- **Manager APK**
+  - [BakaSU_v1.0.0_35341-arm64-v8a-release.apk](https://github.com/ayankarmakar913/onclite-kernels/releases/download/v2.0.0/BakaSU_v1.0.0_35341-arm64-v8a-release.apk)
 
 ## Installation
 
@@ -60,33 +66,36 @@ Download the files from the **[Releases page (v1.0.0)](https://github.com/ayanka
 2. Download the `.zip` matching your ROM's Android version (start with `safe`).
 3. Boot into recovery and flash the `.zip`.
 4. Reboot to system.
-5. Install `BakaSU_v4.2.0-rc3_35309-arm64-v8a-release.apk`.
+5. Install `BakaSU_v1.0.0_35341-arm64-v8a-release.apk`.
 
-## SHA-256 Checksums
+## SHA-256 Checksums (`v2.0.0`)
 
 ```text
-63633efa74d01515230e9b6481bd4256f7bc8201139c00281610164ed6e63af3  hyperion-kernel-safe.zip
-1425add75df32f04f007928c0c2b0329d31b25f8b116c00094a3d1ae3e0e8107  hyperion-kernel-high.zip
-506a7724cbd4bf987a34a47cf65cf7ef077b18fe49ca91e54d1cf30616be0411  hyperion-kernel-max.zip
-effdb039260f225aa36d294046e0d9f622a6f2baf13f2a0143e6a2a40f9ad219  hyperion-android13-safe.zip
-b6bb8e7801007aab699c0589db42e06cb6ec91c00a649d679e2fb2e8f59b77e8  hyperion-android13-high.zip
-e1d78ccc0bddd22bbcb037f9fb0a819e50a824c0e1225be7b757bc8bcffd3b51  hyperion-android13-max.zip
-2f47e5ab12f954727d53984d0d686eb3286e114e707a43ada91725835f182b34  vortex-kernel-safe.zip
-0ff1c0ef645ae0ad573d270d30bf07468939b8f143fb517bf32c10eb5971a412  vortex-kernel-high.zip
-74bf2e7424d76797d12a930ad97e0d14d98547afa1cd159e71d87cab51122501  vortex-kernel-max.zip
-bb3cf8cd3b9ffad000143c87f521074d675672ba0c803c444c50262e26c2fd69  BakaSU_v4.2.0-rc3_35309-arm64-v8a-release.apk
+ef4eb94fe1fa983dde9bfa38e472177e73b53b5e26ad61f56f453ef598555260  hyperion-android17-safe.zip
+f7ebf4198033edc74a66b10966eb93a41d76ccfc04c421e7286c40a8493cba30  hyperion-android17-high.zip
+a01424870d255ede71d45f9733cfc1e67748ba55ecd2e81fd8a926dc1bbaf49f  hyperion-android17-max.zip
+a49bf533883caa6ff9342b36f36ac1650df30a3cb09c80249e2fd66b1bd2f632  hyperion-kernel-safe.zip
+f755d8c173b8baecfaaf4306f7eb6ed9e9ec2b9515f7b6f3f535778d49424ecf  hyperion-kernel-high.zip
+b535eabac9e6a88543415fc49b0747ea45bb577cb1b6801d11ae05a776b117dd  hyperion-kernel-max.zip
+50cdffd02adfe69ded0ee98fd639d11e4e3dda59069b95c9c602c0e06475ae39  hyperion-android13-safe.zip
+10b18dbd737d2b9c694c05a5b617b4f9b7f4ccbdf41b96f4a7034f4bc2e8e90c  hyperion-android13-high.zip
+8e8f0a0fb3d393e86b7a4497e57eb440aed4e475ddadfb49fc389b1e1394fb11  hyperion-android13-max.zip
+31362785f13687d2af914a786498449ba415296bfe3d6a1fc369e4a2a3955083  vortex-kernel-safe.zip
+32d813b5a1358111f8a288086545c1e3b50a0409cccfe45443ed19994442b7d3  vortex-kernel-high.zip
+af59612b13475d0e9c9af604716c6ca62f961a420ed866dee95365a0388005da  vortex-kernel-max.zip
+5c6bcda2f965bdefbdbb80ed4e9ebe0999c8619985beef4aee1c37bc4932a8da  BakaSU_v1.0.0_35341-arm64-v8a-release.apk
 ```
 
 ## Notes & Disclaimer
 
 - Always keep a stock `boot.img` backup in case of bootloop.
-- Do not flash an Android 14–16 build on an Android 13 ROM (or vice versa).
+- Match the kernel variant to your ROM's Android version (13 vs 14–16 vs 17).
 - Overclock stability and thermals vary per device — test `safe` before `high` or `max`.
 - Flash at your own risk.
 
 ## Credits
 
-- **Hadad** for `lineage-23.2` kernel source
+- **Hadad** for `lineage-23.2` and `lineage-24.0` kernel sources
 - **LineageOS** for `lineage-20` kernel source
 - **aosp-onclite** for Waffle kernel source
 - **Baka-SU** team for BakaSU
