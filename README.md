@@ -86,6 +86,40 @@ af59612b13475d0e9c9af604716c6ca62f961a420ed866dee95365a0388005da  vortex-kernel-
 5c6bcda2f965bdefbdbb80ed4e9ebe0999c8619985beef4aee1c37bc4932a8da  BakaSU_v1.0.0_35341-arm64-v8a-release.apk
 ```
 
+## Vortex Termux TUI
+
+A lightweight, root-only Python 3 (`curses`) TUI (`vortex_ctl.py`) for Vortex Kernel features not covered by Android Settings or standard kernel managers:
+
+- **Drives & Filesystems (bypass `vold`):** auto-detect SD/OTG devices (internal `mmcblk0*` blocked for safety), mount / unmount / format (`exFAT`, `NTFS`, `BTRFS`, `HFS`/`HFS+`, `ISO9660`, `UDF`, `ext4`, `vfat`), `CIFS`/`SMB` & `NFS` shares, and helper package check
+- **USB HID Gadget (`configfs`):** enable / disable virtual keyboard (`hid.usb0`) & mouse (`hid.usb1`)
+- **Kernel Feature & Hardware Diagnostics:** inspect `/proc/config.gz`, live sysfs nodes, USB/Ethernet/ACM/Wi-Fi/gamepad devices, and `dmesg` firmware messages
+- **Quick `sysctl` View & Presets:** `swappiness`, `vfs_cache_pressure`, `extra_free_kbytes`, and TCP congestion control
+
+### Auto-Install (Termux)
+
+Run as your normal (non-root) Termux user:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ayankarmakar913/onclite-kernels/main/install-tui.sh | bash
+```
+
+This downloads [`vortex_ctl.py`](https://raw.githubusercontent.com/ayankarmakar913/onclite-kernels/main/vortex_ctl.py) to `~/vortex-ctl/vortex_ctl.py`, verifies `python3` is available, adds a `vortex-ctl` command (launcher in `$PREFIX/bin`, or alias in `~/.bashrc`), and checks for optional filesystem helpers.
+
+### Run
+
+```bash
+vortex-ctl
+```
+
+or directly:
+
+```bash
+su -c "python3 ~/vortex-ctl/vortex_ctl.py"
+```
+
+> If you need extra mount/format tools (such as `ntfs-3g`, `exfatprogs`, or `cifs-utils`), install them as your regular **non-root** Termux user:
+> `pkg install ntfs-3g exfatprogs dosfstools e2fsprogs util-linux cifs-utils`
+
 ## Notes & Disclaimer
 
 - Always keep a stock `boot.img` backup in case of bootloop.
