@@ -1,4 +1,4 @@
-# Hyperion & Vortex Kernels — Redmi 7 / Y3 (`onclite` / `onc`)
+# Hyperion Kernel — Redmi 7 / Y3 (`onclite` / `onc`)
 
 Flashable custom **Linux 4.9** kernels for Xiaomi **Redmi 7 / Y3 (`onclite` / `onc`, Qualcomm SDM632)** compiled with **AOSP Clang**.
 
@@ -13,9 +13,8 @@ Flashable custom **Linux 4.9** kernels for Xiaomi **Redmi 7 / Y3 (`onclite` / `o
 | **Hyperion Android 17 Kernel** | Android 17 | `lineage-24.0` (Hadad) |
 | **Hyperion Kernel** | Android 14–16 | `lineage-23.2` (Hadad) |
 | **Hyperion Android 13 Kernel** | Android 13 | `lineage-20` (LineageOS) |
-| **Vortex Kernel** | Android 14–16 | `waffle-bakasu` |
 
-## What It Offers
+## Features
 
 - **Root & Stealth:** BakaSU + SuSFS 4.9 + NoMount
 - **Containers:** DroidSpaces (`namespaces`, `cgroups`, `overlayfs`, `netfilter`, `SYSVIPC`, `MEMCG`)
@@ -23,7 +22,7 @@ Flashable custom **Linux 4.9** kernels for Xiaomi **Redmi 7 / Y3 (`onclite` / `o
 - **Memory & VM:** `vm_swappiness=100`, `sysctl_vfs_cache_pressure=80`, RAM-based `extra_free_kbytes` (4 / 8 / 12 MB), zRAM (`lz4` default, `zstd`)
 - **GPU & Display:** Adreno Idler, tuned `msm_adreno_tz` thresholds, KCAL display color control, Backlight Dimmer (default off)
 - **Audio & Power:** Sound Control (`sdm660_cdc`), Boeffla Wakelock Blocker
-- **Networking & Filesystems:** TCP `BBR` / `Westwood` / `HTCP`, `MAC80211` / `CFG80211`, `F2FS`, `NTFS` RW, `ISO9660`, `UDF`, `SquashFS`, `HFS` / `HFS+`, `BTRFS` (`exFAT` & `WireGuard` on `lineage-23.2`, `lineage-24.0`, and Vortex)
+- **Networking & Filesystems:** TCP `BBR` / `Westwood` / `HTCP`, `MAC80211` / `CFG80211`, `F2FS`, `NTFS` RW, `ISO9660`, `UDF`, `SquashFS`, `HFS` / `HFS+`, `BTRFS` (`exFAT` & `WireGuard` on `lineage-23.2` and `lineage-24.0`)
 - **USB & Input:** USB HID gadget (`configfs`), ACM, RNDIS/MBIM/QMI/Ethernet adapters, `xpad`, `joydev`
 - **Overhead Trim:** Debug symbols and profiling overhead disabled (`DEBUG_INFO`, `SCHEDSTATS`, `IPC_LOGGING`, `CPU_FREQ_STAT_DETAILS`, `PRINTK_TIME`, `SCHED_DEBUG`)
 
