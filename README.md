@@ -2,7 +2,7 @@
 
 Flashable custom **Linux 4.9.337** kernels for Xiaomi **Redmi 7 / Y3 (`onclite` / `onc`, SDM632)** built with **AOSP Clang `r563880c`**.
 
-> - **Kernel Source (GPL-2.0):** [ayankarmakar913/hyperion_kernel_onclite](https://github.com/ayankarmakar913/hyperion_kernel_onclite) (`lineage-23.2`, `lineage-24.0`, `lineage-20`)
+> - **Kernel Source (GPL-2.0):** [ayankarmakar913/hyperion_kernel_xiaomi_onclite](https://github.com/ayankarmakar913/hyperion_kernel_xiaomi_onclite) (`lineage-23.2`, `lineage-24.0`, `lineage-20`)
 > - **Build Workflows & Patch Scripts:** [ayankarmakar913/onclite-oc](https://github.com/ayankarmakar913/onclite-oc)
 
 ## Downloads
@@ -64,7 +64,7 @@ Download the latest release from the **[Releases page (v3.0.0)](https://github.c
   - **Filesystems & USB/Net:** `F2FS`, `NTFS` RW, `ISO9660`, `UDF`, `SquashFS`, `HFS`/`HFS+`, `BTRFS`, `MAC80211`/`CFG80211`, USB HID gadget, ACM, RNDIS/MBIM/QMI/Ethernet adapters, `xpad`/`joydev` (`EXFAT_FS` & `WIREGUARD` on `lineage-23.2` and `lineage-24.0`)
   - **Debug trim:** disabled `CONFIG_DEBUG_INFO`, `CONFIG_SCHEDSTATS`, `CONFIG_IPC_LOGGING`, `CONFIG_CPU_FREQ_STAT_DETAILS`, `CONFIG_PRINTK_TIME`, and `CONFIG_SCHED_DEBUG`
 - **4-Profile Overclock (`safe`, `high`, `max`, `ultra`):** fixed `2016 MHz` speed-bin 6 cap (`clock-cpu-sdm632.c` PLL limits, `1996200 → 1996800`, extended EAS/devfreq/CPR tables)
-- **Standalone GPL-2.0 source mirror:** [ayankarmakar913/hyperion_kernel_onclite](https://github.com/ayankarmakar913/hyperion_kernel_onclite)
+- **Standalone GPL-2.0 source mirror:** [ayankarmakar913/hyperion_kernel_xiaomi_onclite](https://github.com/ayankarmakar913/hyperion_kernel_xiaomi_onclite)
 
 ## Direct Download Links (`v3.0.0`)
 
