@@ -32,7 +32,10 @@ from typing import Callable, Optional
 
 VERSION = "1.0.0"
 TERMUX_BIN = "/data/data/com.termux/files/usr/bin"
-DEFAULT_MNT_ROOT = Path("/mnt/hyperion")
+DEFAULT_MNT_ROOT = Path("/mnt/media_rw")
+LINK_BASE = Path("/sdcard/External")
+STATE_JSON = Path("/data/adb/hyperion-ctl/state.json")
+AUTOMOUNT_STATE_DIR = Path("/data/local/tmp/hyperion-automount-state")
 CONFIGFS_ROOT = Path("/config")
 GADGET_ROOT = CONFIGFS_ROOT / "usb_gadget"
 HYPERION_GADGET_NAME = "hyperion_hid"
@@ -246,6 +249,87 @@ def get_mounts() -> list[tuple[str, str, str, str]]:
     except Exception:
         pass
     return out
+
+
+def sanitize_name(raw: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", raw).strip("_")
+
+
+def read_automount_enabled() -> bool:
+    """Shared toggle with hyperion-automount & Hyperion Manager (defaults True)."""
+    import json
+    if not STATE_JSON.is_file():
+        return True
+    try:
+        data = json.loads(STATE_JSON.read_text(encoding="utf-8", errors="replace"))
+        return bool(data.get("automount", True))
+    except Exception:
+        return True
+
+
+def write_automount_enabled(enabled: bool) -> tuple[bool, str]:
+    import json
+    try:
+        STATE_JSON.parent.mkdir(parents=True, exist_ok=True)
+        data = {}
+        if STATE_JSON.is_file():
+            try:
+                loaded = json.loads(STATE_JSON.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                pass
+        data["automount"] = bool(enabled)
+        tmp = STATE_JSON.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(STATE_JSON)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def ensure_external_symlink(mnt_path: str) -> None:
+    p = Path(mnt_path)
+    if str(p).startswith(str(DEFAULT_MNT_ROOT) + "/"):
+        try:
+            LINK_BASE.mkdir(parents=True, exist_ok=True)
+            link = LINK_BASE / p.name
+            if link.is_symlink() or link.exists():
+                link.unlink()
+            os.symlink(mnt_path, link)
+        except OSError:
+            pass
+
+
+def cleanup_mount_artifacts(target: str) -> None:
+    """Remove matching /sdcard/External symlink, empty /mnt/media_rw dir, and automount state."""
+    p = Path(target)
+    try:
+        if LINK_BASE.is_dir():
+            for entry in safe_iterdir(LINK_BASE):
+                if entry.is_symlink():
+                    try:
+                        if os.readlink(entry) == target:
+                            entry.unlink()
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    if str(p).startswith(str(DEFAULT_MNT_ROOT) + "/"):
+        try:
+            p.rmdir()
+        except OSError:
+            pass
+    if AUTOMOUNT_STATE_DIR.is_dir():
+        for sf in safe_iterdir(AUTOMOUNT_STATE_DIR):
+            if not sf.is_file():
+                continue
+            parts = read_text(sf).split("|")
+            if len(parts) >= 2 and parts[1] == target:
+                try:
+                    sf.unlink()
+                except OSError:
+                    pass
 
 
 def is_internal_block(name: str) -> bool:
@@ -635,7 +719,8 @@ def mount_block_flow(ui: TUI, dev: dict) -> None:
     if not fs or fs == "__REFRESH__":
         return
 
-    default_mnt = str(DEFAULT_MNT_ROOT / dev["name"])
+    default_name = sanitize_name(dev["label"]) or dev["name"]
+    default_mnt = str(DEFAULT_MNT_ROOT / default_name)
     mnt = ui.prompt("Mountpoint", f"Enter mount directory for {dev['path']}:", default_mnt)
     if not mnt:
         return
@@ -659,7 +744,8 @@ def mount_block_flow(ui: TUI, dev: dict) -> None:
 
     rc, out, err = run_cmd(cmd)
     if rc == 0:
-        ui.message("Mounted", f"Successfully mounted:\n  {dev['path']}\n  -> {mnt} ({fs}{', ro' if ro else ''})", "ok")
+        ensure_external_symlink(mnt)
+        ui.message("Mounted", f"Successfully mounted:\n  {dev['path']}\n  -> {mnt} ({fs}{', ro' if ro else ''})\n  Shortcut: {LINK_BASE / Path(mnt).name}", "ok")
     else:
         ui.message("Mount Failed", f"Command: {' '.join(cmd)}\n\n{err or out or 'Unknown error'}", "err")
 
@@ -683,12 +769,14 @@ def unmount_flow(ui: TUI) -> None:
         return
     rc, out, err = run_cmd(["umount", tgt])
     if rc == 0:
-        ui.message("Unmounted", f"Cleanly unmounted {tgt}.", "ok")
+        cleanup_mount_artifacts(tgt)
+        ui.message("Unmounted", f"Cleanly unmounted {tgt} (cleaned symlink & state).", "ok")
     else:
         if ui.confirm("Unmount Busy / Failed", f"{err or out}\n\nTry lazy unmount (umount -l {tgt})?"):
             rc2, out2, err2 = run_cmd(["umount", "-l", tgt])
             if rc2 == 0:
-                ui.message("Lazy Unmounted", f"Lazy unmount requested for {tgt}.", "warn")
+                cleanup_mount_artifacts(tgt)
+                ui.message("Lazy Unmounted", f"Lazy unmount requested for {tgt} (cleaned symlink & state).", "warn")
             else:
                 ui.message("Unmount Failed", err2 or out2, "err")
 
@@ -780,6 +868,7 @@ def mount_cifs_flow(ui: TUI) -> None:
     cmd = ["mount", "-t", "cifs", share, mnt, "-o", ",".join(opts)]
     rc, out, err = run_cmd(cmd)
     if rc == 0:
+        ensure_external_symlink(mnt)
         ui.message("CIFS Mounted", f"Mounted {share} -> {mnt}", "ok")
     else:
         hint = "\n\nTip: Install cifs-utils in non-root Termux if mount.cifs is missing." if not shutil.which("mount.cifs") else ""
@@ -800,6 +889,7 @@ def mount_nfs_flow(ui: TUI) -> None:
     cmd = ["mount", "-t", "nfs", "-o", opts, export, mnt]
     rc, out, err = run_cmd(cmd)
     if rc == 0:
+        ensure_external_symlink(mnt)
         ui.message("NFS Mounted", f"Mounted {export} -> {mnt}", "ok")
     else:
         ui.message("NFS Mount Failed", f"{err or out}\n\nNote: BusyBox/toybox mount may need `-o nolock,vers=3` or nfs-utils.", "err")
@@ -814,20 +904,28 @@ def menu_drives(ui: TUI) -> None:
             kind = "P" if d["is_part"] else "D"
             lbl = f" '{d['label']}'" if d["label"] else ""
             items.append((f"dev:{i}", f"{tag}{kind} {d['name']:<10} {d['size']:>9}  [{d['fstype']}]{lbl}"))
+        am_on = read_automount_enabled()
         items += [
             ("sep_net", "── Network & Tools ──"),
+            ("automount", f"Toggle Auto-Mount: [{'ON' if am_on else 'OFF'}] (shared state.json)"),
             ("cifs", "Mount CIFS / SMB share"),
             ("nfs", "Mount NFS export"),
             ("umount", "Unmount external / network mount"),
             ("helpers", "Check userspace helper packages"),
         ]
-        sub = f"Detected {len(devs)} external block node(s) (internal mmcblk0 hidden for safety)."
+        sub = f"Detected {len(devs)} external block node(s) | Auto-Mount: {'ON' if am_on else 'OFF'} | Root: {DEFAULT_MNT_ROOT}"
         sel = ui.menu("Drives & Filesystems (Bypass vold)", items, subtitle=sub)
         if sel is None:
             return
         if sel == "__REFRESH__":
             continue
-        if sel == "cifs":
+        if sel == "automount":
+            ok, err = write_automount_enabled(not am_on)
+            if ok:
+                ui.message("Auto-Mount", f"Shared Auto-Mount set to {'ON' if not am_on else 'OFF'}\n({STATE_JSON})", "ok")
+            else:
+                ui.message("Auto-Mount Error", err, "err")
+        elif sel == "cifs":
             mount_cifs_flow(ui)
         elif sel == "nfs":
             mount_nfs_flow(ui)
@@ -876,7 +974,7 @@ def get_udc_name() -> str:
 
 
 def find_target_gadget() -> tuple[Optional[Path], bool]:
-    """Return (gadget_dir, is_standalone_vortex)."""
+    """Return (gadget_dir, is_standalone_hyperion)."""
     v = GADGET_ROOT / HYPERION_GADGET_NAME
     if v.is_dir():
         return v, True
@@ -1208,7 +1306,7 @@ def menu_diagnostics(ui: TUI) -> None:
         sel = ui.menu(
             "Kernel & Hardware Diagnostics",
             [
-                ("features", "Show Vortex kernel features (/proc/config.gz)"),
+                ("features", "Show Hyperion kernel features (/proc/config.gz)"),
                 ("hw", "Scan USB / Ethernet / ACM / Wi-Fi / Gamepads"),
             ],
         )
