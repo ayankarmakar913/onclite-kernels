@@ -28,12 +28,14 @@ Flashable custom **Linux 4.9** kernels for Xiaomi **Redmi 7 / Y3 (`onclite` / `o
 
 ## Overclock Profiles
 
-| Profile | Little (`cpu0–3`) | Big (`cpu4–7`) | GPU (Adreno 506) | Voltage Ceilings |
+CPU is kept at **stock `1.8048 GHz` (no CPU overclock)** on both clusters across all 4 profiles (SDM632 clusters are hardware-clamped at `1804.8 MHz`). GPU overclocking targets Adreno 506 (stock `725 MHz`, corner `7`):
+
+| Profile | CPU (`cpu0–7`) | GPU (Adreno 506) | `GPLL3` Rate | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `safe` | `1.8048 GHz` (stock) | `2.016 GHz` | `725 MHz` (stock) | Stock (`750 mV` GPU) |
-| `high` | `1.8048 GHz` (stock) | `2.208 GHz` | `800 MHz` | `1.065 V` big / stock little / `750 mV` GPU |
-| `max` | `2.016 GHz` | `2.208 GHz` | `825 MHz` | `1.10 V` big / stock little / `800 mV` GPU |
-| `ultra` | `2.208 GHz` | `2.208 GHz` | `825 MHz` | `1.10 V` both clusters / `800 mV` GPU |
+| `safe` | `1.8048 GHz` (stock) | `800 MHz` (+10.3%) | `1.60 GHz` | Recommended safe daily OC |
+| `high` | `1.8048 GHz` (stock) | `825 MHz` (+13.8%) | `1.65 GHz` | Recommended max daily OC |
+| `max` | `1.8048 GHz` (stock) | `840 MHz` (+15.9%) | `1.68 GHz` | Thermal / silicon-lottery sensitive |
+| `ultra` | `1.8048 GHz` (stock) | `850 MHz` (+17.2%) | `1.70 GHz` | Experimental / golden-chip only |
 
 ## Installation
 
@@ -42,13 +44,7 @@ Flashable custom **Linux 4.9** kernels for Xiaomi **Redmi 7 / Y3 (`onclite` / `o
 3. Flash the `.zip` in recovery and reboot to system.
 4. Install the matching **BakaSU manager APK** from the Releases page.
 
-## Hyperion Manager (Android App)
-
-A lightweight, root-only Android companion app built from scratch for features not covered by Android Settings or standard kernel managers (bypass-`vold` drives & filesystems, `configfs` USB HID gadget, and kernel/hardware diagnostics):
-
-- **Repository & APK Downloads:** [ayankarmakar913/hyperion-manager](https://github.com/ayankarmakar913/hyperion-manager)
-
-## Termux TUI — Kernel Controls (`hyperion_ctl.py`)
+## Termux TUI — Kernel Controls (`vortex_ctl.py`)
 
 A lightweight root-only Python 3 (`curses`) TUI for managing drives/filesystems (bypassing `vold`), USB HID gadget (`configfs`), kernel diagnostics, and quick `sysctl` tuning.
 
@@ -67,20 +63,20 @@ pkg install ntfs-3g exfatprogs dosfstools e2fsprogs util-linux cifs-utils
 ### Usage
 
 ```bash
-hyperion-ctl
+vortex-ctl
 ```
 
 or run directly:
 
 ```bash
-su -c "python3 ~/hyperion-ctl/hyperion_ctl.py"
+su -c "python3 ~/vortex-ctl/vortex_ctl.py"
 ```
 
 ### Uninstall
 
 ```bash
-rm -rf ~/hyperion-ctl "$PREFIX/bin/hyperion-ctl"
-sed -i '/# Hyperion Kernel Termux TUI/d; /alias hyperion-ctl=/d' ~/.bashrc
+rm -rf ~/vortex-ctl "$PREFIX/bin/vortex-ctl"
+sed -i '/# Vortex Kernel Termux TUI/d; /alias vortex-ctl=/d' ~/.bashrc
 ```
 
 ## Notes & Disclaimer
