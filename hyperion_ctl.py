@@ -6,13 +6,16 @@ Target: Xiaomi Redmi 7 / Y3 (onclite / onc, SDM632, Linux 4.9.337 waffle-bakasu)
 Strictly focused on features NOT covered by Android Settings or typical
 kernel managers (SmartPack / FKM / EXKM):
   1. Drives & Filesystems (bypass Android vold): SD/OTG auto-detect,
-     mount / unmount / format (exFAT, NTFS, BTRFS, HFS/HFS+, ISO9660, UDF,
-     ext4, vfat), CIFS (SMB) & NFS shares, helper package checker.
+     mount / unmount / format / fsck / fstrim (exFAT, NTFS, BTRFS,
+     HFS/HFS+, ISO9660, UDF, ext4, F2FS, vfat), CIFS/SMB & NFS shares,
+     SAF Directories manager, Auto-Mount log viewer, helper checker.
   2. USB HID Gadget (configfs): virtual keyboard & mouse enable/disable.
-  3. Kernel Feature & Hardware Diagnostics (/proc/config.gz + live USB/net/tty/js).
+  3. Kernel Feature & Hardware Diagnostics (/proc/config.gz view + search,
+     live USB/net/tty/js, export report to /sdcard/Download/).
   4. Quick sysctl view & presets (swappiness, vfs_cache_pressure,
      extra_free_kbytes, TCP congestion control).
 
+Touch & keyboard controls supported in Termux.
 Does NOT touch CPU/GPU clocks, governors, I/O schedulers, WireGuard tunnels,
 KCAL, or Sound Control.
 """
@@ -20,7 +23,9 @@ KCAL, or Sound Control.
 from __future__ import annotations
 
 import curses
+import datetime
 import gzip
+import json
 import os
 import re
 import shutil
@@ -30,15 +35,19 @@ import textwrap
 from pathlib import Path
 from typing import Callable, Optional
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 TERMUX_BIN = "/data/data/com.termux/files/usr/bin"
 DEFAULT_MNT_ROOT = Path("/mnt/media_rw")
 LINK_BASE = Path("/sdcard/External")
+DOWNLOAD_DIR = Path("/sdcard/Download")
 STATE_JSON = Path("/data/adb/hyperion-ctl/state.json")
 AUTOMOUNT_STATE_DIR = Path("/data/local/tmp/hyperion-automount-state")
+AUTOMOUNT_LOG = Path("/data/local/tmp/hyperion-automount.log")
 CONFIGFS_ROOT = Path("/config")
 GADGET_ROOT = CONFIGFS_ROOT / "usb_gadget"
 HYPERION_GADGET_NAME = "hyperion_hid"
+READ_ONLY_FS = frozenset({"iso9660", "udf", "hfs", "squashfs"})
+NETWORK_FS = frozenset({"cifs", "smbfs", "nfs", "nfs4"})
 
 # Ensure Termux binaries are reachable even under `su`.
 _PATH_PARTS = [p for p in os.environ.get("PATH", "").split(":") if p]
@@ -72,16 +81,22 @@ HID_MOUSE_DESC = bytes([
 # Helper binary -> Termux package mapping.
 FS_HELPERS: list[tuple[str, str, str]] = [
     ("ntfs-3g", "ntfs-3g", "NTFS read/write mount"),
+    ("ntfsfix", "ntfs-3g", "NTFS check (read-only -n)"),
     ("mkfs.ntfs", "ntfs-3g", "NTFS format (root-repo / ntfs-3g)"),
     ("mkfs.exfat", "exfatprogs", "exFAT format"),
     ("fsck.exfat", "exfatprogs", "exFAT check"),
-    ("mkfs.btrfs", "btrfs-progs", "BTRFS format (if packaged)"),
+    ("mkfs.ext4", "e2fsprogs", "ext4 format"),
+    ("fsck.ext4", "e2fsprogs", "ext4 check"),
+    ("mkfs.f2fs", "f2fs-tools", "F2FS format"),
+    ("fsck.f2fs", "f2fs-tools", "F2FS check"),
+    ("mkfs.vfat", "dosfstools", "FAT32 format"),
+    ("fsck.vfat", "dosfstools", "FAT32 check"),
+    ("mkfs.btrfs", "btrfs-progs", "BTRFS format (optional)"),
+    ("mkfs.hfsplus", "hfsprogs", "HFS+ format (optional)"),
     ("mount.cifs", "cifs-utils", "CIFS/SMB mount helper"),
     ("mount.nfs", "nfs-utils", "NFS mount helper (optional)"),
     ("blkid", "util-linux", "Filesystem UUID/label detection"),
-    ("mkfs.vfat", "dosfstools", "FAT32 format"),
-    ("mkfs.ext4", "e2fsprogs", "ext4 format"),
-    ("mkfs.hfsplus", "hfsprogs", "HFS+ format (optional)"),
+    ("fstrim", "util-linux", "TRIM mounted drives"),
 ]
 
 HYPERION_CONFIG_GROUPS: list[tuple[str, list[str]]] = [
@@ -255,37 +270,96 @@ def sanitize_name(raw: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", raw).strip("_")
 
 
-def read_automount_enabled() -> bool:
-    """Shared toggle with hyperion-automount & Hyperion Manager (defaults True)."""
-    import json
+def read_state_json() -> dict:
+    """Read shared /data/adb/hyperion-ctl/state.json safely."""
     if not STATE_JSON.is_file():
-        return True
+        return {}
     try:
-        data = json.loads(STATE_JSON.read_text(encoding="utf-8", errors="replace"))
-        return bool(data.get("automount", True))
+        loaded = json.loads(STATE_JSON.read_text(encoding="utf-8", errors="replace"))
+        return loaded if isinstance(loaded, dict) else {}
     except Exception:
-        return True
+        return {}
 
 
-def write_automount_enabled(enabled: bool) -> tuple[bool, str]:
-    import json
+def write_state_json(data: dict) -> tuple[bool, str]:
+    """Atomically write shared /data/adb/hyperion-ctl/state.json."""
     try:
         STATE_JSON.parent.mkdir(parents=True, exist_ok=True)
-        data = {}
-        if STATE_JSON.is_file():
-            try:
-                loaded = json.loads(STATE_JSON.read_text(encoding="utf-8", errors="replace"))
-                if isinstance(loaded, dict):
-                    data = loaded
-            except Exception:
-                pass
-        data["automount"] = bool(enabled)
         tmp = STATE_JSON.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         tmp.replace(STATE_JSON)
         return True, ""
     except Exception as exc:
         return False, str(exc)
+
+
+def read_automount_enabled() -> bool:
+    """Shared toggle with hyperion-automount & Hyperion Manager (defaults True)."""
+    data = read_state_json()
+    return bool(data.get("automount", True))
+
+
+def write_automount_enabled(enabled: bool) -> tuple[bool, str]:
+    data = read_state_json()
+    data["automount"] = bool(enabled)
+    return write_state_json(data)
+
+
+def read_saf_roots() -> list[str]:
+    """Read shared SAF directory roots from state.json."""
+    data = read_state_json()
+    raw = data.get("saf_roots", [])
+    if not isinstance(raw, list):
+        return []
+    seen: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        clean = item.strip().rstrip("/")
+        if clean.startswith("/") and clean not in seen:
+            seen.append(clean)
+    return seen
+
+
+def add_saf_root(path: str) -> tuple[bool, str]:
+    clean = path.strip().rstrip("/")
+    if not clean or not clean.startswith("/"):
+        return False, "SAF directory must be an absolute path starting with /."
+    data = read_state_json()
+    roots = read_saf_roots()
+    if clean not in roots:
+        roots.append(clean)
+    data["saf_roots"] = roots
+    return write_state_json(data)
+
+
+def remove_saf_root(path: str) -> tuple[bool, str]:
+    clean = path.strip().rstrip("/")
+    data = read_state_json()
+    roots = [r for r in read_saf_roots() if r != clean]
+    data["saf_roots"] = roots
+    return write_state_json(data)
+
+
+def is_path_readonly(path: str, mounts: Optional[list[tuple[str, str, str, str]]] = None) -> tuple[bool, bool]:
+    """Return (is_mounted, is_readonly) matching HyperionDocumentsProvider logic."""
+    if mounts is None:
+        mounts = get_mounts()
+    clean = path.rstrip("/")
+    best = None
+    best_len = -1
+    for _src, tgt, fstype, opts in mounts:
+        tc = tgt.rstrip("/") or "/"
+        if clean == tc or clean.startswith(tc + "/"):
+            if len(tc) > best_len:
+                best = (tc, fstype, opts)
+                best_len = len(tc)
+    if best is None:
+        return False, False
+    _tc, fstype, opts = best
+    if fstype in READ_ONLY_FS or "ro" in opts.split(","):
+        return True, True
+    return True, False
 
 
 def ensure_external_symlink(mnt_path: str) -> None:
@@ -429,6 +503,8 @@ def parse_kernel_config() -> tuple[dict[str, str], str]:
 class TUI:
     def __init__(self, stdscr: curses.window) -> None:
         self.scr = stdscr
+        self.has_colors = False
+        self.mouse_enabled = False
         try:
             curses.curs_set(0)
         except curses.error:
@@ -439,43 +515,148 @@ class TUI:
                 curses.use_default_colors()
             except curses.error:
                 pass
-            curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)    # selected
+            curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)    # selected row
             curses.init_pair(2, curses.COLOR_CYAN, -1)                     # accent/header
-            curses.init_pair(3, curses.COLOR_GREEN, -1)                    # ok
-            curses.init_pair(4, curses.COLOR_YELLOW, -1)                   # warn
-            curses.init_pair(5, curses.COLOR_RED, -1)                      # err/danger
-            curses.init_pair(6, curses.COLOR_WHITE, curses.COLOR_BLUE)     # footer
+            curses.init_pair(3, curses.COLOR_GREEN, -1)                    # ok / [ON] / [RW]
+            curses.init_pair(4, curses.COLOR_YELLOW, -1)                   # warn / [MOD] / [RO]
+            curses.init_pair(5, curses.COLOR_RED, -1)                      # err / [OFF] / [FAIL]
+            curses.init_pair(6, curses.COLOR_WHITE, curses.COLOR_BLUE)     # footer bar
+            curses.init_pair(7, curses.COLOR_BLACK, curses.COLOR_WHITE)    # footer touch button
+            self.has_colors = True
         self.scr.keypad(True)
+        try:
+            mask = (
+                curses.BUTTON1_CLICKED
+                | curses.BUTTON1_PRESSED
+                | curses.BUTTON1_RELEASED
+                | curses.BUTTON4_PRESSED
+            )
+            if hasattr(curses, "BUTTON5_PRESSED"):
+                mask |= curses.BUTTON5_PRESSED
+            if hasattr(curses, "REPORT_MOUSE_POSITION"):
+                mask |= curses.REPORT_MOUSE_POSITION
+            curses.mousemask(mask)
+            curses.mouseinterval(0)
+            self.mouse_enabled = True
+        except curses.error:
+            pass
+
+    def cp(self, pair: int) -> int:
+        return curses.color_pair(pair) if self.has_colors else 0
 
     def dims(self) -> tuple[int, int]:
         return self.scr.getmaxyx()
 
-    def draw_chrome(self, title: str, footer: str = "↑↓/jk Move  Enter Select  q/Esc Back") -> None:
+    def safe_addnstr(self, y: int, x: int, text: str, max_len: int, attr: int = 0) -> None:
         h, w = self.dims()
-        self.scr.erase()
-        hdr = f" Hyperion Control v{VERSION} — {title} "
-        self.scr.attron(curses.color_pair(2) | curses.A_BOLD)
-        self.scr.addnstr(0, 0, hdr.ljust(w - 1), w - 1)
-        self.scr.attroff(curses.color_pair(2) | curses.A_BOLD)
-        self.scr.hline(1, 0, curses.ACS_HLINE, w - 1)
-        self.scr.attron(curses.color_pair(6))
+        if y < 0 or y >= h or x < 0 or x >= w or max_len <= 0:
+            return
+        limit = min(max_len, max(0, w - x - (1 if y == h - 1 else 0)))
+        if limit <= 0:
+            return
         try:
-            self.scr.addnstr(h - 1, 0, footer.ljust(w - 1), w - 1)
+            if attr:
+                self.scr.attron(attr)
+            self.scr.addnstr(y, x, text, limit)
+            if attr:
+                self.scr.attroff(attr)
         except curses.error:
             pass
-        self.scr.attroff(curses.color_pair(6))
+
+    @staticmethod
+    def _is_scroll_up(bstate: int) -> bool:
+        return bool(bstate & curses.BUTTON4_PRESSED)
+
+    @staticmethod
+    def _is_scroll_down(bstate: int) -> bool:
+        b5 = getattr(curses, "BUTTON5_PRESSED", 0)
+        return bool(b5 and (bstate & b5))
+
+    @staticmethod
+    def _is_tap(bstate: int) -> bool:
+        return bool(bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED))
+
+    def _badge_attr(self, text: str) -> int:
+        if any(t in text for t in ("[ERR]", "[FAIL]", "[OFF]", "[NO]", "DESTRUCTIVE")):
+            return self.cp(5)
+        if any(t in text for t in ("[WARN]", "[MISS]", "[RO]", "[MOD]", "[MNT]")):
+            return self.cp(4)
+        if any(t in text for t in ("[ON]", "[ON ", "[OK]", "[RW]", "[WIFI]")):
+            return self.cp(3)
+        return 0
+
+    def draw_footer(
+        self,
+        buttons: list[tuple[str, str]],
+        hint: str = "",
+    ) -> list[tuple[int, int, str]]:
+        """Render bottom bar with tappable buttons; returns [(x0, x1, action_id)]."""
+        h, w = self.dims()
+        y = h - 1
+        self.safe_addnstr(y, 0, " " * max(1, w - 1), max(1, w - 1), self.cp(6))
+        hitboxes: list[tuple[int, int, str]] = []
+        x = 1
+        for action_id, label in buttons:
+            btn = f" {label} "
+            if x + len(btn) >= w - 1:
+                break
+            self.safe_addnstr(y, x, btn, len(btn), self.cp(7) | curses.A_BOLD)
+            hitboxes.append((x, x + len(btn) - 1, action_id))
+            x += len(btn) + 1
+        if hint and x + 2 < w - 1:
+            self.safe_addnstr(y, x + 1, hint, w - x - 2, self.cp(6))
+        return hitboxes
+
+    def _hit_button(self, mx: int, hitboxes: list[tuple[int, int, str]]) -> Optional[str]:
+        for x0, x1, action_id in hitboxes:
+            if x0 <= mx <= x1:
+                return action_id
+        return None
+
+    def draw_chrome(self, title: str, footer_buttons: Optional[list[tuple[str, str]]] = None, hint: str = "") -> list[tuple[int, int, str]]:
+        h, w = self.dims()
+        self.scr.erase()
+        hdr = f" Hyperion v{VERSION} │ {title} "
+        self.safe_addnstr(0, 0, hdr.ljust(max(1, w - 1)), max(1, w - 1), self.cp(2) | curses.A_BOLD)
+        if h > 1 and w > 1:
+            try:
+                self.scr.hline(1, 0, curses.ACS_HLINE, w - 1)
+            except curses.error:
+                pass
+        if footer_buttons is None:
+            footer_buttons = [("back", "Back")]
+        return self.draw_footer(footer_buttons, hint)
+
+    def _render_menu_row(self, y: int, label: str, w: int, is_sel: bool, is_sep: bool) -> None:
+        max_w = max(1, w - 2)
+        if is_sep:
+            clean = label.strip("─ ")
+            line = f"── {clean} "
+            if len(line) < max_w:
+                line += "─" * (max_w - len(line))
+            self.safe_addnstr(y, 1, line, max_w, self.cp(2) | curses.A_BOLD)
+            return
+        text = f" {label}"
+        if is_sel:
+            self.safe_addnstr(y, 1, text.ljust(max_w), max_w, self.cp(1) | curses.A_BOLD)
+        else:
+            attr = self._badge_attr(label)
+            self.safe_addnstr(y, 1, text, max_w, attr)
 
     def menu(
         self,
         title: str,
         items: list[tuple[str, str]],
         subtitle: str = "",
-        footer: str = "↑↓/jk Move  Enter Select  r Refresh  q/Esc Back",
+        footer: str = "",
+        is_root_menu: bool = False,
+        allow_refresh: bool = True,
     ) -> Optional[str]:
-        """Returns selected key, '__REFRESH__' on 'r', or None on Esc/q."""
+        """Returns selected key, '__REFRESH__' on Refresh/r, or None on Back/Quit/Esc."""
         if not items:
             self.show_text(title, [subtitle or "(No items found)"])
             return None
+
         def is_sep(pos: int) -> bool:
             return items[pos][0].startswith("sep")
 
@@ -487,17 +668,23 @@ class TUI:
                 pos = (pos + delta) % len(items)
             return pos
 
+        buttons: list[tuple[str, str]] = []
+        if allow_refresh:
+            buttons.append(("refresh", "Refresh"))
+        buttons.append(("back", "Quit" if is_root_menu else "Back"))
+        hint = footer or ("Tap/↑↓ Enter" if self.mouse_enabled else "↑↓/jk Enter")
+
         idx = 0
         if is_sep(idx):
             idx = step(idx, 1)
         top = 0
         while True:
             h, w = self.dims()
-            self.draw_chrome(title, footer)
+            hitboxes = self.draw_chrome(title, buttons, hint)
             row = 2
             if subtitle:
-                for line in textwrap.wrap(subtitle, max(10, w - 4))[:3]:
-                    self.scr.addnstr(row, 2, line, w - 4)
+                for line in textwrap.wrap(subtitle, max(10, w - 4))[:2]:
+                    self.safe_addnstr(row, 2, line, max(1, w - 4), self.cp(2))
                     row += 1
                 row += 1
             avail = max(1, h - row - 1)
@@ -506,41 +693,53 @@ class TUI:
             elif idx >= top + avail:
                 top = idx - avail + 1
 
+            row_start = row
             for i in range(avail):
                 pos = top + i
                 if pos >= len(items):
                     break
                 key, label = items[pos]
-                text = f" {label} "
-                if key.startswith("sep"):
-                    self.scr.attron(curses.color_pair(2) | curses.A_BOLD)
-                    self.scr.addnstr(row + i, 1, text, max(1, w - 2))
-                    self.scr.attroff(curses.color_pair(2) | curses.A_BOLD)
-                elif pos == idx:
-                    self.scr.attron(curses.color_pair(1) | curses.A_BOLD)
-                    self.scr.addnstr(row + i, 1, text.ljust(max(1, w - 2)), max(1, w - 2))
-                    self.scr.attroff(curses.color_pair(1) | curses.A_BOLD)
-                else:
-                    self.scr.addnstr(row + i, 1, text, max(1, w - 2))
+                self._render_menu_row(row + i, label, w, pos == idx, is_sep(pos))
 
             self.scr.refresh()
             ch = self.scr.getch()
-            if ch in (curses.KEY_UP, ord("k")):
+            if ch == curses.KEY_MOUSE:
+                try:
+                    _mid, mx, my, _mz, bstate = curses.getmouse()
+                except curses.error:
+                    continue
+                if self._is_scroll_up(bstate):
+                    idx = step(idx, -1)
+                elif self._is_scroll_down(bstate):
+                    idx = step(idx, 1)
+                elif self._is_tap(bstate):
+                    if my == h - 1:
+                        act = self._hit_button(mx, hitboxes)
+                        if act == "refresh":
+                            return "__REFRESH__"
+                        if act == "back":
+                            return None
+                    elif row_start <= my < row_start + avail:
+                        pos = top + (my - row_start)
+                        if 0 <= pos < len(items) and not is_sep(pos):
+                            idx = pos
+                            return items[pos][0]
+            elif ch in (curses.KEY_UP, ord("k")):
                 idx = step(idx, -1)
             elif ch in (curses.KEY_DOWN, ord("j")):
                 idx = step(idx, 1)
-            elif ch in (curses.KEY_PPAGE,):
+            elif ch == curses.KEY_PPAGE:
                 idx = max(0, idx - avail)
                 if is_sep(idx):
                     idx = step(idx, -1)
-            elif ch in (curses.KEY_NPAGE,):
+            elif ch == curses.KEY_NPAGE:
                 idx = min(len(items) - 1, idx + avail)
                 if is_sep(idx):
                     idx = step(idx, 1)
             elif ch in (10, 13, curses.KEY_ENTER):
                 if not is_sep(idx):
                     return items[idx][0]
-            elif ch == ord("r"):
+            elif ch == ord("r") and allow_refresh:
                 return "__REFRESH__"
             elif ch in (27, ord("q")):
                 return None
@@ -550,7 +749,9 @@ class TUI:
         title: str,
         lines: list[str],
         color_fn: Optional[Callable[[str], int]] = None,
-    ) -> None:
+        extra_buttons: Optional[list[tuple[str, str]]] = None,
+    ) -> Optional[str]:
+        """Scrollable viewer with touch/wheel + tappable buttons. Returns button id or None."""
         wrapped: list[str] = []
         _, w = self.dims()
         max_w = max(12, w - 3)
@@ -560,27 +761,48 @@ class TUI:
             else:
                 wrapped.extend(textwrap.wrap(line, max_w, replace_whitespace=False) or [""])
 
+        buttons: list[tuple[str, str]] = list(extra_buttons or [])
+        buttons.append(("up", "▲"))
+        buttons.append(("down", "▼"))
+        buttons.append(("back", "Back"))
+
         offset = 0
         while True:
             h, w = self.dims()
-            self.draw_chrome(title, "↑↓/jk Scroll  PgUp/PgDn  q/Esc/Enter Back")
             avail = max(1, h - 3)
             max_off = max(0, len(wrapped) - avail)
             offset = min(offset, max_off)
+            pct = f"{min(100, int((offset + avail) * 100 / max(1, len(wrapped))))}%" if len(wrapped) > avail else ""
+            hitboxes = self.draw_chrome(title, buttons, pct)
             for i in range(avail):
                 pos = offset + i
                 if pos >= len(wrapped):
                     break
                 ln = wrapped[pos]
-                attr = color_fn(ln) if color_fn else 0
-                if attr:
-                    self.scr.attron(attr)
-                self.scr.addnstr(2 + i, 1, ln, max(1, w - 2))
-                if attr:
-                    self.scr.attroff(attr)
+                attr = color_fn(ln) if color_fn else self._badge_attr(ln)
+                self.safe_addnstr(2 + i, 1, ln, max(1, w - 2), attr)
             self.scr.refresh()
             ch = self.scr.getch()
-            if ch in (curses.KEY_DOWN, ord("j")):
+            if ch == curses.KEY_MOUSE:
+                try:
+                    _mid, mx, my, _mz, bstate = curses.getmouse()
+                except curses.error:
+                    continue
+                if self._is_scroll_up(bstate):
+                    offset = max(0, offset - 3)
+                elif self._is_scroll_down(bstate):
+                    offset = min(max_off, offset + 3)
+                elif self._is_tap(bstate) and my == h - 1:
+                    act = self._hit_button(mx, hitboxes)
+                    if act == "up":
+                        offset = max(0, offset - max(1, avail // 2))
+                    elif act == "down":
+                        offset = min(max_off, offset + max(1, avail // 2))
+                    elif act == "back":
+                        return None
+                    elif act:
+                        return act
+            elif ch in (curses.KEY_DOWN, ord("j")):
                 offset = min(max_off, offset + 1)
             elif ch in (curses.KEY_UP, ord("k")):
                 offset = max(0, offset - 1)
@@ -589,36 +811,46 @@ class TUI:
             elif ch == curses.KEY_PPAGE:
                 offset = max(0, offset - avail)
             elif ch in (27, ord("q"), 10, 13, curses.KEY_ENTER):
-                return
+                return None
 
     def message(self, title: str, body: str, kind: str = "info") -> None:
         pair = {"ok": 3, "warn": 4, "err": 5}.get(kind, 2)
-        self.show_text(title, body.splitlines(), lambda _l: curses.color_pair(pair))
+        self.show_text(title, body.splitlines(), lambda _l: self.cp(pair))
 
     def confirm(self, title: str, body: str, require_word: Optional[str] = None) -> bool:
         if require_word:
             ans = self.prompt(
                 title,
-                f"{body}\n\nType '{require_word}' to confirm (empty/Esc cancels):",
+                f"{body}\n\nType '{require_word}' to confirm (empty/Cancel aborts):",
                 "",
             )
             return ans == require_word
-        h, w = self.dims()
-        self.draw_chrome(title, "y Yes   n / Esc Cancel")
-        row = 3
-        for line in body.splitlines():
-            for wl in textwrap.wrap(line, max(10, w - 4)) or [""]:
-                if row < h - 2:
-                    self.scr.attron(curses.color_pair(4) | curses.A_BOLD)
-                    self.scr.addnstr(row, 2, wl, max(1, w - 4))
-                    self.scr.attroff(curses.color_pair(4) | curses.A_BOLD)
-                    row += 1
-        self.scr.refresh()
+        buttons = [("yes", "Yes"), ("no", "No")]
         while True:
+            h, w = self.dims()
+            hitboxes = self.draw_chrome(title, buttons, "y/n")
+            row = 3
+            for line in body.splitlines():
+                for wl in textwrap.wrap(line, max(10, w - 4)) or [""]:
+                    if row < h - 2:
+                        self.safe_addnstr(row, 2, wl, max(1, w - 4), self.cp(4) | curses.A_BOLD)
+                        row += 1
+            self.scr.refresh()
             ch = self.scr.getch()
-            if ch in (ord("y"), ord("Y")):
+            if ch == curses.KEY_MOUSE:
+                try:
+                    _mid, mx, my, _mz, bstate = curses.getmouse()
+                except curses.error:
+                    continue
+                if self._is_tap(bstate) and my == h - 1:
+                    act = self._hit_button(mx, hitboxes)
+                    if act == "yes":
+                        return True
+                    if act == "no":
+                        return False
+            elif ch in (ord("y"), ord("Y")):
                 return True
-            if ch in (ord("n"), ord("N"), 27, ord("q")):
+            elif ch in (ord("n"), ord("N"), 27, ord("q")):
                 return False
 
     def prompt(self, title: str, body: str, default: str = "", secret: bool = False) -> Optional[str]:
@@ -628,30 +860,45 @@ class TUI:
             pass
         curses.noecho()
         buf = list(default)
+        buttons = [("ok", "Submit"), ("cancel", "Cancel")]
         try:
             while True:
                 h, w = self.dims()
-                self.draw_chrome(title, "Enter Submit   Backspace Edit   Esc Cancel")
+                hitboxes = self.draw_chrome(title, buttons, "Enter/Esc")
                 row = 3
                 for line in body.splitlines():
                     for wl in textwrap.wrap(line, max(10, w - 4)) or [""]:
                         if row < h - 4:
-                            self.scr.addnstr(row, 2, wl, max(1, w - 4))
+                            self.safe_addnstr(row, 2, wl, max(1, w - 4))
                             row += 1
                 row += 1
                 shown = "*" * len(buf) if secret else "".join(buf)
-                self.scr.attron(curses.color_pair(1))
+                field_y = min(row, h - 2)
+                max_fw = max(1, w - 4)
                 field = f"> {shown}"
-                self.scr.addnstr(min(row, h - 2), 2, field.ljust(max(1, w - 4)), max(1, w - 4))
-                self.scr.attroff(curses.color_pair(1))
-                self.scr.move(min(row, h - 2), min(w - 2, 4 + len(shown)))
+                self.safe_addnstr(field_y, 2, field.ljust(max_fw), max_fw, self.cp(1))
+                try:
+                    self.scr.move(field_y, min(w - 2, 4 + len(shown)))
+                except curses.error:
+                    pass
                 self.scr.refresh()
                 ch = self.scr.getch()
-                if ch in (10, 13, curses.KEY_ENTER):
+                if ch == curses.KEY_MOUSE:
+                    try:
+                        _mid, mx, my, _mz, bstate = curses.getmouse()
+                    except curses.error:
+                        continue
+                    if self._is_tap(bstate) and my == h - 1:
+                        act = self._hit_button(mx, hitboxes)
+                        if act == "ok":
+                            return "".join(buf).strip()
+                        if act == "cancel":
+                            return None
+                elif ch in (10, 13, curses.KEY_ENTER):
                     return "".join(buf).strip()
-                if ch == 27:
+                elif ch == 27:
                     return None
-                if ch in (curses.KEY_BACKSPACE, 127, 8):
+                elif ch in (curses.KEY_BACKSPACE, 127, 8):
                     if buf:
                         buf.pop()
                 elif 32 <= ch <= 126:
@@ -673,28 +920,218 @@ def check_helpers(ui: TUI) -> None:
     for binary, pkg, desc in FS_HELPERS:
         found = shutil.which(binary)
         if found:
-            lines.append(f"  [OK]   {binary:<14} ({desc})")
+            lines.append(f"  [OK]   {binary:<12} {desc}")
         else:
-            lines.append(f"  [MISS] {binary:<14} ({desc})  -> pkg: {pkg}")
+            lines.append(f"  [MISS] {binary:<12} {desc} ({pkg})")
             missing_pkgs.add(pkg)
 
     lines.append("")
     if missing_pkgs:
         pkgs = " ".join(sorted(missing_pkgs))
-        lines.append("Note: Run `pkg install` as regular Termux user (NOT root):")
+        lines.append("Run `pkg install` as non-root Termux user:")
         lines.append(f"  pkg install {pkgs}")
-        lines.append("(Some tools like btrfs-progs/hfsprogs may need root-repo or manual build.)")
+        lines.append("(btrfs-progs/hfsprogs/nfs-utils are optional.)")
     else:
         lines.append("All common filesystem helpers are installed.")
 
     def color(ln: str) -> int:
         if "[OK]" in ln:
-            return curses.color_pair(3)
+            return ui.cp(3)
         if "[MISS]" in ln:
-            return curses.color_pair(4)
+            return ui.cp(4)
         return 0
 
-    ui.show_text("Filesystem Helper Packages", lines, color)
+    ui.show_text("Helper Packages", lines, color)
+
+
+def fsck_block_flow(ui: TUI, dev: dict) -> None:
+    """Run a safe, read-only filesystem check on an unmounted external device."""
+    if is_internal_block(dev["name"]):
+        ui.message("Blocked", f"Refusing fsck on internal/protected device: {dev['name']}", "err")
+        return
+    if dev["mounts"]:
+        ui.message(
+            "Device Mounted",
+            f"{dev['path']} is currently mounted:\n  "
+            + "\n  ".join(dev["mounts"])
+            + "\n\nUnmount it first to avoid false corruption warnings.",
+            "warn",
+        )
+        return
+
+    fstype = dev["fstype"].lower()
+    cmd_map = {
+        "exfat": ("fsck.exfat", ["fsck.exfat", "-n", dev["path"]], "exfatprogs"),
+        "ext4": ("fsck.ext4", ["fsck.ext4", "-n", "-f", dev["path"]], "e2fsprogs"),
+        "ext3": ("fsck.ext3", ["fsck.ext3", "-n", "-f", dev["path"]], "e2fsprogs"),
+        "ext2": ("fsck.ext2", ["fsck.ext2", "-n", "-f", dev["path"]], "e2fsprogs"),
+        "f2fs": ("fsck.f2fs", ["fsck.f2fs", "-d", "0", dev["path"]], "f2fs-tools"),
+        "vfat": ("fsck.vfat", ["fsck.vfat", "-n", dev["path"]], "dosfstools"),
+        "ntfs": ("ntfsfix", ["ntfsfix", "-n", dev["path"]], "ntfs-3g"),
+        "btrfs": ("btrfs", ["btrfs", "check", "--readonly", dev["path"]], "btrfs-progs"),
+        "hfsplus": ("fsck.hfsplus", ["fsck.hfsplus", "-n", dev["path"]], "hfsprogs"),
+    }
+    spec = cmd_map.get(fstype)
+    if not spec:
+        ui.message(
+            "Unsupported FS",
+            f"No read-only fsck command mapped for type='{dev['fstype']}'.\n"
+            "Try running `blkid` or installing helper tools first.",
+            "warn",
+        )
+        return
+    binary, cmd, pkg = spec
+    if not shutil.which(binary):
+        ui.message(
+            "Missing Checker",
+            f"'{binary}' not found.\nInstall in non-root Termux: pkg install {pkg}",
+            "err",
+        )
+        return
+
+    if not ui.confirm("Read-Only Filesystem Check", f"Run safe check:\n  {' '.join(cmd)}\n\n(No changes will be written.)"):
+        return
+
+    rc, out, err = run_cmd(cmd, timeout=120)
+    combined = "\n".join(x for x in (out, err) if x) or "(no output)"
+    tag = "[OK] Check finished cleanly." if rc == 0 else f"[WARN] Exit code {rc}"
+    ui.message(f"fsck {dev['name']}", f"{tag}\n\n{combined}", "ok" if rc == 0 else "warn")
+
+
+def fstrim_block_flow(ui: TUI, dev: dict) -> None:
+    """Run fstrim on a mounted, writable external block device."""
+    if is_internal_block(dev["name"]):
+        ui.message("Blocked", f"Refusing fstrim on internal/protected device: {dev['name']}", "err")
+        return
+    if not dev["mounts"]:
+        ui.message("Not Mounted", f"{dev['path']} is not mounted.\nMount it first before running fstrim.", "warn")
+        return
+    if not shutil.which("fstrim"):
+        ui.message("Missing Tool", "'fstrim' not found.\nInstall in non-root Termux: pkg install util-linux", "err")
+        return
+
+    mnt_tgt = dev["mounts"][0].split(" (", 1)[0]
+    is_mnt, is_ro = is_path_readonly(mnt_tgt)
+    if not is_mnt:
+        ui.message("Not Mounted", f"Mountpoint not found in /proc/mounts: {mnt_tgt}", "warn")
+        return
+    if is_ro:
+        ui.message("Read-Only Mount", f"{mnt_tgt} is mounted read-only [RO]. Cannot TRIM.", "warn")
+        return
+    if dev["fstype"].lower() in NETWORK_FS:
+        ui.message("Unsupported", "fstrim does not apply to network shares.", "warn")
+        return
+
+    if not ui.confirm("Run fstrim", f"TRIM free blocks on:\n  {mnt_tgt} ({dev['path']})\n\n(Requires drive/controller discard support.)"):
+        return
+
+    rc, out, err = run_cmd(["fstrim", "-v", mnt_tgt], timeout=120)
+    combined = "\n".join(x for x in (out, err) if x) or "(no output)"
+    ui.message(f"fstrim {dev['name']}", combined, "ok" if rc == 0 else "warn")
+
+
+def menu_saf_roots(ui: TUI) -> None:
+    """Manage shared SAF roots ('saf_roots') in /data/adb/hyperion-ctl/state.json."""
+    while True:
+        roots = read_saf_roots()
+        mounts = get_mounts()
+        items: list[tuple[str, str]] = []
+        for i, root_path in enumerate(roots):
+            is_mnt, is_ro = is_path_readonly(root_path, mounts)
+            badge = "[RO] " if (is_mnt and is_ro) else "[RW] " if is_mnt else "[OFF]"
+            items.append((f"rm:{i}", f"{badge} {root_path}"))
+        if not roots:
+            items.append(("sep_empty", "No SAF directories configured"))
+        items += [
+            ("sep_act", "Actions"),
+            ("add", "+ Add Directory to SAF"),
+        ]
+        sel = ui.menu(
+            "SAF Directories (state.json)",
+            items,
+            subtitle="Synced with Hyperion Manager DocumentsProvider",
+        )
+        if sel is None:
+            return
+        if sel == "__REFRESH__":
+            continue
+        if sel == "add":
+            quick = sorted({
+                tgt for _src, tgt, _fs, _opts in mounts
+                if tgt.startswith(str(DEFAULT_MNT_ROOT) + "/") and tgt not in roots
+            })
+            if quick:
+                picks = [(p, f"[MNT] {p}") for p in quick] + [("__CUSTOM__", "+ Enter custom path")]
+                choice = ui.menu("Pick Directory for SAF", picks, allow_refresh=False)
+                if not choice:
+                    continue
+                if choice == "__CUSTOM__":
+                    path = ui.prompt("Add SAF Directory", "Enter absolute path:", str(DEFAULT_MNT_ROOT) + "/")
+                else:
+                    path = choice
+            else:
+                path = ui.prompt("Add SAF Directory", "Enter absolute path:", str(DEFAULT_MNT_ROOT) + "/")
+            if not path:
+                continue
+            ok, err = add_saf_root(path)
+            if ok:
+                ui.message(
+                    "SAF Root Added",
+                    f"[OK] Added to state.json:\n  {path}\n\n"
+                    "Tip: Reopen Hyperion Manager or Files app to refresh SAF roots.",
+                    "ok",
+                )
+            else:
+                ui.message("SAF Error", f"[ERR] {err}", "err")
+        elif sel.startswith("rm:"):
+            target = roots[int(sel.split(":")[1])]
+            if ui.confirm("Remove SAF Root", f"Remove from Android SAF picker?\n  {target}\n\n(Files are NOT deleted.)"):
+                ok, err = remove_saf_root(target)
+                if ok:
+                    ui.message("Removed", f"[OK] Removed SAF root:\n  {target}", "ok")
+                else:
+                    ui.message("SAF Error", f"[ERR] {err}", "err")
+
+
+def show_automount_log(ui: TUI) -> None:
+    """View and optionally clear /data/local/tmp/hyperion-automount.log."""
+    def color(ln: str) -> int:
+        if "FAILED" in ln or "[ERR]" in ln:
+            return ui.cp(5)
+        if "SKIP" in ln or "ro fallback" in ln or "[WARN]" in ln:
+            return ui.cp(4)
+        if "MOUNTED" in ln and "UNMOUNTED" not in ln:
+            return ui.cp(3)
+        if "UNMOUNTED" in ln or ln.startswith("──"):
+            return ui.cp(2) | curses.A_BOLD
+        return 0
+
+    while True:
+        if not AUTOMOUNT_LOG.is_file():
+            lines = [
+                f"[WARN] Log not found: {AUTOMOUNT_LOG}",
+                "",
+                "Is the Hyperion AutoMount module installed and booted?",
+            ]
+        else:
+            raw = read_text(AUTOMOUNT_LOG, "")
+            tail = raw.splitlines()[-200:] if raw else ["(log file is empty)"]
+            lines = [f"── {AUTOMOUNT_LOG} (last {len(tail)} lines) ──", ""] + tail
+        act = ui.show_text(
+            "Auto-Mount Log",
+            lines,
+            color_fn=color,
+            extra_buttons=[("refresh", "Refresh"), ("clear", "Clear")],
+        )
+        if act == "refresh":
+            continue
+        if act == "clear":
+            if AUTOMOUNT_LOG.is_file() and ui.confirm("Clear Log", f"Truncate {AUTOMOUNT_LOG}?"):
+                ok, err = write_text(AUTOMOUNT_LOG, "")
+                if not ok:
+                    ui.message("Error", f"[ERR] {err}", "err")
+            continue
+        return
 
 
 def mount_block_flow(ui: TUI, dev: dict) -> None:
@@ -900,21 +1337,30 @@ def menu_drives(ui: TUI) -> None:
         devs = detect_removable_blocks()
         items: list[tuple[str, str]] = []
         for i, d in enumerate(devs):
-            tag = "[MNT] " if d["mounts"] else "      "
-            kind = "P" if d["is_part"] else "D"
+            badges = []
+            if d["mounts"]:
+                badges.append("[MNT]")
+            if d["ro"]:
+                badges.append("[RO]")
+            bstr = "".join(badges)
+            bpad = f"{bstr} " if bstr else ""
             lbl = f" '{d['label']}'" if d["label"] else ""
-            items.append((f"dev:{i}", f"{tag}{kind} {d['name']:<10} {d['size']:>9}  [{d['fstype']}]{lbl}"))
+            items.append((f"dev:{i}", f"{bpad}{d['name']:<9} {d['size']:>8} [{d['fstype']}]{lbl}"))
         am_on = read_automount_enabled()
+        saf_count = len(read_saf_roots())
         items += [
-            ("sep_net", "── Network & Tools ──"),
-            ("automount", f"Toggle Auto-Mount: [{'ON' if am_on else 'OFF'}] (shared state.json)"),
+            ("sep_sync", "Auto-Mount & SAF"),
+            ("automount", f"Auto-Mount: [{'ON' if am_on else 'OFF'}] (state.json)"),
+            ("saf", f"SAF Directories ({saf_count} exposed)"),
+            ("amlog", "View Auto-Mount log"),
+            ("sep_net", "Network & Tools"),
             ("cifs", "Mount CIFS / SMB share"),
             ("nfs", "Mount NFS export"),
             ("umount", "Unmount external / network mount"),
-            ("helpers", "Check userspace helper packages"),
+            ("helpers", "Check helper packages"),
         ]
-        sub = f"Detected {len(devs)} external block node(s) | Auto-Mount: {'ON' if am_on else 'OFF'} | Root: {DEFAULT_MNT_ROOT}"
-        sel = ui.menu("Drives & Filesystems (Bypass vold)", items, subtitle=sub)
+        sub = f"{len(devs)} drive(s) │ Auto-Mount: {'ON' if am_on else 'OFF'} │ {DEFAULT_MNT_ROOT}"
+        sel = ui.menu("Drives & Filesystems", items, subtitle=sub)
         if sel is None:
             return
         if sel == "__REFRESH__":
@@ -922,9 +1368,13 @@ def menu_drives(ui: TUI) -> None:
         if sel == "automount":
             ok, err = write_automount_enabled(not am_on)
             if ok:
-                ui.message("Auto-Mount", f"Shared Auto-Mount set to {'ON' if not am_on else 'OFF'}\n({STATE_JSON})", "ok")
+                ui.message("Auto-Mount", f"[OK] Shared Auto-Mount set to {'ON' if not am_on else 'OFF'}\n({STATE_JSON})", "ok")
             else:
-                ui.message("Auto-Mount Error", err, "err")
+                ui.message("Auto-Mount Error", f"[ERR] {err}", "err")
+        elif sel == "saf":
+            menu_saf_roots(ui)
+        elif sel == "amlog":
+            show_automount_log(ui)
         elif sel == "cifs":
             mount_cifs_flow(ui)
         elif sel == "nfs":
@@ -936,24 +1386,32 @@ def menu_drives(ui: TUI) -> None:
         elif sel.startswith("dev:"):
             dev = devs[int(sel.split(":")[1])]
             act = ui.menu(
-                f"Device {dev['name']} ({dev['size']})",
+                f"{dev['name']} ({dev['size']})",
                 [
                     ("mount", "Mount device"),
+                    ("fsck", "Check filesystem (fsck, read-only)"),
+                    ("fstrim", "TRIM mounted drive (fstrim -v)"),
                     ("format", "Format device (DESTRUCTIVE)"),
                     ("info", "Show details"),
                 ],
-                subtitle=f"{dev['path']} | fs={dev['fstype']} | mounts={', '.join(dev['mounts']) or 'none'}",
+                subtitle=f"{dev['path']} │ {dev['fstype']} │ {', '.join(dev['mounts']) or 'unmounted'}",
+                allow_refresh=False,
             )
             if act == "mount":
                 mount_block_flow(ui, dev)
+            elif act == "fsck":
+                fsck_block_flow(ui, dev)
+            elif act == "fstrim":
+                fstrim_block_flow(ui, dev)
             elif act == "format":
                 format_block_flow(ui, dev)
             elif act == "info":
+                ro_tag = "[RO]" if dev["ro"] else "[RW]"
                 lines = [
                     f"Path      : {dev['path']}",
                     f"Size      : {dev['size']} ({dev['size_bytes']} bytes)",
                     f"Partition : {'yes' if dev['is_part'] else 'no (whole disk)'}",
-                    f"Read-only : {'yes' if dev['ro'] else 'no'}",
+                    f"Mode      : {ro_tag}",
                     f"FS Type   : {dev['fstype']}",
                     f"Label     : {dev['label'] or '(none)'}",
                     f"Mounts    : {', '.join(dev['mounts']) or '(not mounted)'}",
@@ -1179,47 +1637,33 @@ def menu_hid(ui: TUI) -> None:
 # Menu 3: Kernel Feature & Hardware Diagnostics
 # --------------------------------------------------------------------------
 
-def show_kernel_features(ui: TUI) -> None:
-    cfg, err = parse_kernel_config()
+def build_kernel_feature_lines(cfg: dict[str, str], err: str) -> list[str]:
     _, uname, _ = run_cmd(["uname", "-r"])
-    lines = [f"Running kernel: {uname or '(unknown)'}"]
+    lines = [f"Kernel: {uname or '(unknown)'}"]
     if err:
         lines.append(f"[ERR] {err}")
-        ui.show_text("Kernel Features", lines, lambda _l: curses.color_pair(5))
-        return
+        return lines
 
     lines.append("")
     lines.append("── Live Runtime Nodes ──")
     boeffla = Path("/sys/class/misc/boeffla_wakelock_blocker/wakelock_blocker").exists()
     idler = Path("/sys/module/adreno_idler/parameters/adreno_idler_active")
     tcp_avail = read_text(Path("/proc/sys/net/ipv4/tcp_available_congestion_control"), "(unavailable)")
-    lines.append(f"  [{'ON' if boeffla else 'NO'}]  Boeffla Wakelock Blocker sysfs")
-    lines.append(f"  [{'ON' if idler.exists() else 'NO'}]  Adreno Idler active={read_text(idler, 'n/a')}")
-    lines.append(f"  [OK]  TCP algos: {tcp_avail}")
+    lines.append(f"  [{'ON' if boeffla else 'OFF'}] Boeffla Wakelock Blocker")
+    lines.append(f"  [{'ON' if idler.exists() else 'OFF'}] Adreno Idler active={read_text(idler, 'n/a')}")
+    lines.append(f"  [OK] TCP algos: {tcp_avail}")
 
     for group, keys in HYPERION_CONFIG_GROUPS:
         lines.append("")
         lines.append(f"── {group} ──")
         for k in keys:
             val = cfg.get(k, "missing")
-            tag = "ON " if val == "y" else "MOD" if val == "m" else "OFF"
-            lines.append(f"  [{tag}] {k}={val}")
-
-    def color(ln: str) -> int:
-        if "[ON " in ln or "[ON]" in ln or "[OK]" in ln:
-            return curses.color_pair(3)
-        if "[MOD]" in ln:
-            return curses.color_pair(4)
-        if "[OFF]" in ln or "[NO]" in ln or "[ERR]" in ln:
-            return curses.color_pair(5)
-        if ln.startswith("──"):
-            return curses.color_pair(2) | curses.A_BOLD
-        return 0
-
-    ui.show_text("Hyperion Kernel Features (/proc/config.gz)", lines, color)
+            tag = "ON" if val == "y" else "MOD" if val == "m" else "OFF"
+            lines.append(f"  [{tag:<3}] {k}={val}")
+    return lines
 
 
-def show_hardware_diag(ui: TUI) -> None:
+def build_hardware_diag_lines() -> list[str]:
     lines: list[str] = ["── USB Devices (/sys/bus/usb/devices) ──"]
     usb_root = Path("/sys/bus/usb/devices")
     unbound: list[str] = []
@@ -1231,7 +1675,6 @@ def show_hardware_diag(ui: TUI) -> None:
                 continue
             prod = read_text(dev / "product", "(unknown)")
             mfg = read_text(dev / "manufacturer", "")
-            # Check child interfaces for bound drivers
             ifaces = []
             for ch in safe_iterdir(dev):
                 if ch.name.startswith(dev.name + ":"):
@@ -1242,12 +1685,12 @@ def show_hardware_diag(ui: TUI) -> None:
             label = f"{mfg} {prod}".strip()
             lines.append(f"  {dev.name:<6} {vid}:{pid}  {label}")
             if ifaces:
-                lines.append(f"         drivers: {', '.join(ifaces)}")
+                lines.append(f"         drv: {', '.join(ifaces)}")
     else:
         lines.append("  (sysfs USB directory not present)")
 
     lines.append("")
-    lines.append("── Network Interfaces (USB/Wi-Fi/WWAN) ──")
+    lines.append("── Network Interfaces ──")
     net_root = Path("/sys/class/net")
     if net_root.is_dir():
         for iface in safe_iterdir(net_root):
@@ -1257,23 +1700,23 @@ def show_hardware_diag(ui: TUI) -> None:
             state = read_text(iface / "operstate", "?")
             drv = os.path.basename(os.path.realpath(iface / "device/driver")) if (iface / "device/driver").is_symlink() else ""
             tag = " [WIFI]" if (iface / "wireless").exists() else ""
-            lines.append(f"  {n:<12} state={state:<8} drv={drv or '-'}{tag}")
+            lines.append(f"  {n:<10} {state:<7} drv={drv or '-'}{tag}")
 
     lines.append("")
-    lines.append("── ACM Serial / Modems (/dev/ttyACM*) ──")
+    lines.append("── ACM Serial (/dev/ttyACM*) ──")
     acms = sorted(str(p) for p in Path("/dev").glob("ttyACM*"))
     lines.extend([f"  [OK] {a}" for a in acms] if acms else ["  (none connected)"])
 
     lines.append("")
-    lines.append("── Gamepads / Joysticks (/dev/input/js*) ──")
+    lines.append("── Gamepads (/dev/input/js*) ──")
     jss = sorted(str(p) for p in Path("/dev/input").glob("js*"))
     lines.extend([f"  [OK] {j}" for j in jss] if jss else ["  (none connected)"])
 
     if unbound:
         lines.append("")
-        lines.append("── Warnings (Unbound USB Interfaces) ──")
+        lines.append("── Unbound USB Interfaces ──")
         for u in sorted(set(unbound)):
-            lines.append(f"  [WARN] No driver bound: {u}")
+            lines.append(f"  [WARN] No driver: {u}")
 
     _, dmsg, _ = run_cmd(["dmesg"], timeout=10)
     fw_lines = [
@@ -1282,40 +1725,141 @@ def show_hardware_diag(ui: TUI) -> None:
     ][-10:]
     if fw_lines:
         lines.append("")
-        lines.append("── Recent Firmware Messages (dmesg) ──")
+        lines.append("── Firmware Messages (dmesg) ──")
         for fw in fw_lines:
             low = fw.lower()
             is_err = any(k in low for k in ("failed", "error", "missing", "not found", "cannot"))
             tag = "[WARN]" if is_err else "[OK]  "
             lines.append(f"  {tag} {fw}")
+    return lines
 
-    def color(ln: str) -> int:
-        if "[WARN]" in ln or "NONE" in ln:
-            return curses.color_pair(4)
-        if "[OK]" in ln or "[WIFI]" in ln:
-            return curses.color_pair(3)
-        if ln.startswith("──"):
-            return curses.color_pair(2) | curses.A_BOLD
-        return 0
 
-    ui.show_text("USB / Hardware Diagnostics", lines, color)
+def _diag_color(ui: TUI, ln: str) -> int:
+    if "[WARN]" in ln or "[MOD]" in ln or "NONE" in ln:
+        return ui.cp(4)
+    if "[OFF]" in ln or "[ERR]" in ln or "[NO]" in ln:
+        return ui.cp(5)
+    if "[ON" in ln or "[OK]" in ln or "[WIFI]" in ln:
+        return ui.cp(3)
+    if ln.startswith("──"):
+        return ui.cp(2) | curses.A_BOLD
+    return 0
+
+
+def show_kernel_features(ui: TUI) -> None:
+    cfg, err = parse_kernel_config()
+    lines = build_kernel_feature_lines(cfg, err)
+    act = ui.show_text(
+        "Kernel Features",
+        lines,
+        lambda ln: _diag_color(ui, ln),
+        extra_buttons=[("search", "Search")] if not err else None,
+    )
+    if act == "search":
+        search_kernel_config(ui, cfg)
+
+
+def search_kernel_config(ui: TUI, cfg: Optional[dict[str, str]] = None) -> None:
+    if cfg is None:
+        cfg, err = parse_kernel_config()
+        if err:
+            ui.message("Config Error", f"[ERR] {err}", "err")
+            return
+    query = ""
+    while True:
+        query = ui.prompt("Search /proc/config.gz", "Substring (e.g. exfat, usb_net, bbr):", query)
+        if not query:
+            return
+        q = query.strip().lower()
+        matches = sorted((k, v) for k, v in cfg.items() if q in k.lower())
+        if not matches:
+            lines = [f"[WARN] No config keys matched '{query}'."]
+        else:
+            shown = matches[:400]
+            lines = [f"── {len(matches)} match(es) for '{query}' ──", ""]
+            for k, v in shown:
+                tag = "ON " if v == "y" else "MOD" if v == "m" else "OFF"
+                lines.append(f"  [{tag}] {k}={v}")
+            if len(matches) > len(shown):
+                lines.append(f"\n... truncated to {len(shown)} entries; refine your query.")
+        act = ui.show_text(
+            f"Config Search: {query}",
+            lines,
+            lambda ln: _diag_color(ui, ln),
+            extra_buttons=[("search", "Search")],
+        )
+        if act != "search":
+            return
+
+
+def build_diag_report() -> str:
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cfg, err = parse_kernel_config()
+    sections = [
+        f"Hyperion Diagnostics Report — {ts}",
+        "=" * 48,
+        "",
+        *build_kernel_feature_lines(cfg, err),
+        "",
+        "── Shared State (/data/adb/hyperion-ctl/state.json) ──",
+        f"  automount : {'ON' if read_automount_enabled() else 'OFF'}",
+        f"  saf_roots : {', '.join(read_saf_roots()) or '(none)'}",
+        "",
+        "── External & Network Mounts ──",
+    ]
+    ext_mounts = [
+        f"  {tgt} <- {src} [{fs}] ({opts})"
+        for src, tgt, fs, opts in get_mounts()
+        if tgt.startswith("/mnt/") or tgt.startswith("/storage/") or fs in NETWORK_FS
+    ]
+    sections.extend(ext_mounts or ["  (none)"])
+    sections += ["", *build_hardware_diag_lines(), ""]
+    return "\n".join(sections)
+
+
+def export_diag_report(ui: TUI) -> None:
+    try:
+        DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        fname = f"hyperion-diag-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}.txt"
+        out_path = DOWNLOAD_DIR / fname
+        report = build_diag_report()
+        out_path.write_text(report, encoding="utf-8")
+        ui.message(
+            "Report Exported",
+            f"[OK] Saved diagnostics report:\n  {out_path}\n  Size: {human_size(out_path.stat().st_size)}",
+            "ok",
+        )
+    except Exception as exc:
+        ui.message("Export Failed", f"[ERR] {exc}", "err")
+
+
+def show_hardware_diag(ui: TUI) -> None:
+    lines = build_hardware_diag_lines()
+    ui.show_text("Hardware Diagnostics", lines, lambda ln: _diag_color(ui, ln))
 
 
 def menu_diagnostics(ui: TUI) -> None:
     while True:
         sel = ui.menu(
-            "Kernel & Hardware Diagnostics",
+            "Diagnostics",
             [
-                ("features", "Show Hyperion kernel features (/proc/config.gz)"),
-                ("hw", "Scan USB / Ethernet / ACM / Wi-Fi / Gamepads"),
+                ("features", "Hyperion kernel features (/proc/config.gz)"),
+                ("search", "Search /proc/config.gz keys"),
+                ("hw", "Scan USB / Net / ACM / Gamepads"),
+                ("export", "Export report to /sdcard/Download/"),
             ],
+            allow_refresh=False,
         )
         if sel is None:
             return
         if sel == "features":
             show_kernel_features(ui)
+        elif sel == "search":
+            search_kernel_config(ui)
         elif sel == "hw":
             show_hardware_diag(ui)
+        elif sel == "export":
+            export_diag_report(ui)
 
 
 # --------------------------------------------------------------------------
@@ -1391,13 +1935,14 @@ def main_loop(stdscr: curses.window) -> None:
         sel = ui.menu(
             "Main Menu",
             [
-                ("drives", "1. Drives & Filesystems (SD/OTG, NTFS/exFAT/BTRFS/HFS/SMB/NFS)"),
-                ("hid", "2. USB HID Gadget (virtual Keyboard / Mouse via configfs)"),
-                ("diag", "3. Kernel Feature & Hardware Diagnostics"),
-                ("sysctl", "4. Quick Sysctl View & Presets (VM / TCP)"),
+                ("drives", "1. Drives, SAF & Auto-Mount"),
+                ("hid", "2. USB HID Gadget (configfs)"),
+                ("diag", "3. Diagnostics, Search & Export"),
+                ("sysctl", "4. Quick Sysctl View & Presets"),
             ],
-            subtitle=f"Kernel: {uname or 'unknown'} | UID: {os.geteuid()} (root)",
-            footer="↑↓/jk Move  Enter Select  q Quit",
+            subtitle=f"Kernel: {uname or 'unknown'} │ root",
+            is_root_menu=True,
+            allow_refresh=False,
         )
         if sel is None:
             return
