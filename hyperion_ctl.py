@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-vortex_ctl.py — Lightweight root-only Termux TUI for Vortex Kernel
+hyperion_ctl.py — Lightweight root-only Termux TUI for Hyperion Kernel
 Target: Xiaomi Redmi 7 / Y3 (onclite / onc, SDM632, Linux 4.9.337 waffle-bakasu)
 
 Strictly focused on features NOT covered by Android Settings or typical
@@ -32,10 +32,10 @@ from typing import Callable, Optional
 
 VERSION = "1.0.0"
 TERMUX_BIN = "/data/data/com.termux/files/usr/bin"
-DEFAULT_MNT_ROOT = Path("/mnt/vortex")
+DEFAULT_MNT_ROOT = Path("/mnt/hyperion")
 CONFIGFS_ROOT = Path("/config")
 GADGET_ROOT = CONFIGFS_ROOT / "usb_gadget"
-VORTEX_GADGET_NAME = "vortex_hid"
+HYPERION_GADGET_NAME = "hyperion_hid"
 
 # Ensure Termux binaries are reachable even under `su`.
 _PATH_PARTS = [p for p in os.environ.get("PATH", "").split(":") if p]
@@ -81,7 +81,7 @@ FS_HELPERS: list[tuple[str, str, str]] = [
     ("mkfs.hfsplus", "hfsprogs", "HFS+ format (optional)"),
 ]
 
-VORTEX_CONFIG_GROUPS: list[tuple[str, list[str]]] = [
+HYPERION_CONFIG_GROUPS: list[tuple[str, list[str]]] = [
     ("Core & Root", [
         "CONFIG_KSU",
         "CONFIG_KSU_SUSFS",
@@ -151,7 +151,7 @@ SYSCTL_KEYS: list[tuple[str, str, str]] = [
 
 SYSCTL_PRESETS: list[tuple[str, str, dict[str, str]]] = [
     (
-        "Vortex Default",
+        "Hyperion Default",
         "swappiness=100, vfs_cache_pressure=80, tcp=bbr (keeps current extra_free_kbytes)",
         {
             "/proc/sys/vm/swappiness": "100",
@@ -369,7 +369,7 @@ class TUI:
     def draw_chrome(self, title: str, footer: str = "↑↓/jk Move  Enter Select  q/Esc Back") -> None:
         h, w = self.dims()
         self.scr.erase()
-        hdr = f" Vortex Control v{VERSION} — {title} "
+        hdr = f" Hyperion Control v{VERSION} — {title} "
         self.scr.attron(curses.color_pair(2) | curses.A_BOLD)
         self.scr.addnstr(0, 0, hdr.ljust(w - 1), w - 1)
         self.scr.attroff(curses.color_pair(2) | curses.A_BOLD)
@@ -877,7 +877,7 @@ def get_udc_name() -> str:
 
 def find_target_gadget() -> tuple[Optional[Path], bool]:
     """Return (gadget_dir, is_standalone_vortex)."""
-    v = GADGET_ROOT / VORTEX_GADGET_NAME
+    v = GADGET_ROOT / HYPERION_GADGET_NAME
     if v.is_dir():
         return v, True
     g1 = GADGET_ROOT / "g1"
@@ -919,7 +919,7 @@ def enable_hid(ui: TUI, keyboard: bool, mouse: bool) -> None:
 
     gadget, standalone = find_target_gadget()
     if gadget is None:
-        gadget = GADGET_ROOT / VORTEX_GADGET_NAME
+        gadget = GADGET_ROOT / HYPERION_GADGET_NAME
         standalone = True
         try:
             gadget.mkdir(parents=True, exist_ok=True)
@@ -929,9 +929,9 @@ def enable_hid(ui: TUI, keyboard: bool, mouse: bool) -> None:
             write_text(gadget / "bcdUSB", "0x0200")
             sdir = gadget / "strings/0x409"
             sdir.mkdir(parents=True, exist_ok=True)
-            write_text(sdir / "serialnumber", "vortex-hid-01")
-            write_text(sdir / "manufacturer", "Vortex Kernel")
-            write_text(sdir / "product", "Vortex USB HID")
+            write_text(sdir / "serialnumber", "hyperion-hid-01")
+            write_text(sdir / "manufacturer", "Hyperion Kernel")
+            write_text(sdir / "product", "Hyperion USB HID")
             cdir = gadget / "configs/b.1"
             cdir.mkdir(parents=True, exist_ok=True)
             csdir = cdir / "strings/0x409"
@@ -1026,7 +1026,7 @@ def disable_hid(ui: TUI) -> None:
                 errors.append(f"rmdir {fdir}: {exc}")
 
     if standalone:
-        # Remove empty standalone vortex_hid tree cleanly.
+        # Remove empty standalone hyperion_hid tree cleanly.
         for sub in ("configs/b.1/strings/0x409", "configs/b.1", "strings/0x409"):
             p = gadget / sub
             if p.is_dir():
@@ -1044,7 +1044,7 @@ def disable_hid(ui: TUI) -> None:
     if errors:
         ui.message("HID Cleanup Warnings", "\n".join(errors), "warn")
     else:
-        ui.message("HID Disabled", "Removed Vortex HID functions cleanly.", "ok")
+        ui.message("HID Disabled", "Removed Hyperion HID functions cleanly.", "ok")
 
 
 def menu_hid(ui: TUI) -> None:
@@ -1099,7 +1099,7 @@ def show_kernel_features(ui: TUI) -> None:
     lines.append(f"  [{'ON' if idler.exists() else 'NO'}]  Adreno Idler active={read_text(idler, 'n/a')}")
     lines.append(f"  [OK]  TCP algos: {tcp_avail}")
 
-    for group, keys in VORTEX_CONFIG_GROUPS:
+    for group, keys in HYPERION_CONFIG_GROUPS:
         lines.append("")
         lines.append(f"── {group} ──")
         for k in keys:
@@ -1118,7 +1118,7 @@ def show_kernel_features(ui: TUI) -> None:
             return curses.color_pair(2) | curses.A_BOLD
         return 0
 
-    ui.show_text("Vortex Kernel Features (/proc/config.gz)", lines, color)
+    ui.show_text("Hyperion Kernel Features (/proc/config.gz)", lines, color)
 
 
 def show_hardware_diag(ui: TUI) -> None:
@@ -1316,11 +1316,11 @@ def main_loop(stdscr: curses.window) -> None:
 def main() -> int:
     if os.geteuid() != 0:
         script = os.path.abspath(__file__)
-        print("Error: vortex_ctl.py requires root privileges.", file=sys.stderr)
+        print("Error: hyperion_ctl.py requires root privileges.", file=sys.stderr)
         print(f'Run in Termux with:\n  su -c "python3 {script}"', file=sys.stderr)
         return 1
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        print("Error: vortex_ctl.py must be run in an interactive terminal.", file=sys.stderr)
+        print("Error: hyperion_ctl.py must be run in an interactive terminal.", file=sys.stderr)
         return 1
     try:
         curses.wrapper(main_loop)

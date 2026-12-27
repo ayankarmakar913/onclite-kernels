@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Auto-installer for Vortex Control Termux TUI (vortex_ctl.py)
+# Auto-installer for Hyperion Control Termux TUI (hyperion_ctl.py)
 # Usage (run in Termux as normal non-root user):
 #   curl -fsSL https://raw.githubusercontent.com/ayankarmakar913/onclite-kernels/main/install-tui.sh | bash
 
 set -euo pipefail
 
-RAW_URL="https://raw.githubusercontent.com/ayankarmakar913/onclite-kernels/main/vortex_ctl.py"
-INSTALL_DIR="$HOME/vortex-ctl"
-TARGET="$INSTALL_DIR/vortex_ctl.py"
+RAW_URL="https://raw.githubusercontent.com/ayankarmakar913/onclite-kernels/main/hyperion_ctl.py"
+INSTALL_DIR="$HOME/hyperion-ctl"
+TARGET="$INSTALL_DIR/hyperion_ctl.py"
 
 if [ "$(id -u)" -eq 0 ]; then
     echo "Warning: Running this installer as root is not recommended." >&2
-    echo "         Run it as your normal Termux user so ~/vortex-ctl and pkg work properly." >&2
+    echo "         Run it as your normal Termux user so ~/hyperion-ctl and pkg work properly." >&2
 fi
 
 if ! command -v curl >/dev/null 2>&1; then
@@ -27,10 +27,10 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 mkdir -p "$INSTALL_DIR"
-TMP_FILE="$(mktemp "$INSTALL_DIR/.vortex_ctl.XXXXXX")"
+TMP_FILE="$(mktemp "$INSTALL_DIR/.hyperion_ctl.XXXXXX")"
 trap 'rm -f "$TMP_FILE"' EXIT
 
-echo "Downloading vortex_ctl.py -> $TARGET"
+echo "Downloading hyperion_ctl.py -> $TARGET"
 curl -fsSL "$RAW_URL" -o "$TMP_FILE"
 chmod +x "$TMP_FILE"
 mv -f "$TMP_FILE" "$TARGET"
@@ -38,9 +38,9 @@ trap - EXIT
 
 python3 -m py_compile "$TARGET"
 
-# Install convenient `vortex-ctl` command (or fall back to ~/.bashrc alias).
+# Install convenient `hyperion-ctl` command (or fall back to ~/.bashrc alias).
 PREFIX_BIN="${PREFIX:-/data/data/com.termux/files/usr}/bin"
-WRAPPER="$PREFIX_BIN/vortex-ctl"
+WRAPPER="$PREFIX_BIN/hyperion-ctl"
 CMD_INSTALLED=""
 
 if [ -d "$PREFIX_BIN" ] && [ -w "$PREFIX_BIN" ]; then
@@ -52,23 +52,23 @@ EOF
     CMD_INSTALLED="launcher ($WRAPPER)"
 else
     BASHRC="$HOME/.bashrc"
-    ALIAS_LINE="alias vortex-ctl='su -c \"python3 $TARGET\"'"
+    ALIAS_LINE="alias hyperion-ctl='su -c \"python3 $TARGET\"'"
     touch "$BASHRC"
-    if ! grep -Fq "alias vortex-ctl=" "$BASHRC"; then
-        printf '\n# Vortex Kernel Termux TUI\n%s\n' "$ALIAS_LINE" >> "$BASHRC"
+    if ! grep -Fq "alias hyperion-ctl=" "$BASHRC"; then
+        printf '\n# Hyperion Kernel Termux TUI\n%s\n' "$ALIAS_LINE" >> "$BASHRC"
     fi
     CMD_INSTALLED="alias in $BASHRC (restart Termux or run: source ~/.bashrc)"
 fi
 
 echo ""
-echo "Installed Vortex Control TUI:"
+echo "Installed Hyperion Control TUI:"
 echo "  Script  : $TARGET"
 echo "  Command : $CMD_INSTALLED"
 echo ""
 echo "Run it with:"
-echo "  vortex-ctl"
+echo "  hyperion-ctl"
 echo "or directly:"
-echo "  su -c \"python3 ~/vortex-ctl/vortex_ctl.py\""
+echo "  su -c \"python3 ~/hyperion-ctl/hyperion_ctl.py\""
 
 # Check optional filesystem helper packages and remind non-root install if missing.
 MISSING_PKGS=""

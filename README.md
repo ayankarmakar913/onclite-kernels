@@ -42,7 +42,13 @@ Flashable custom **Linux 4.9** kernels for Xiaomi **Redmi 7 / Y3 (`onclite` / `o
 3. Flash the `.zip` in recovery and reboot to system.
 4. Install the matching **BakaSU manager APK** from the Releases page.
 
-## Termux TUI — Kernel Controls (`vortex_ctl.py`)
+## Hyperion Manager (Android App)
+
+A lightweight, root-only Android companion app built from scratch for features not covered by Android Settings or standard kernel managers (bypass-`vold` drives & filesystems, `configfs` USB HID gadget, and kernel/hardware diagnostics):
+
+- **Repository & APK Downloads:** [ayankarmakar913/hyperion-manager](https://github.com/ayankarmakar913/hyperion-manager)
+
+## Termux TUI — Kernel Controls (`hyperion_ctl.py`)
 
 A lightweight root-only Python 3 (`curses`) TUI for managing drives/filesystems (bypassing `vold`), USB HID gadget (`configfs`), kernel diagnostics, and quick `sysctl` tuning.
 
@@ -61,20 +67,20 @@ pkg install ntfs-3g exfatprogs dosfstools e2fsprogs util-linux cifs-utils
 ### Usage
 
 ```bash
-vortex-ctl
+hyperion-ctl
 ```
 
 or run directly:
 
 ```bash
-su -c "python3 ~/vortex-ctl/vortex_ctl.py"
+su -c "python3 ~/hyperion-ctl/hyperion_ctl.py"
 ```
 
 ### Uninstall
 
 ```bash
-rm -rf ~/vortex-ctl "$PREFIX/bin/vortex-ctl"
-sed -i '/# Vortex Kernel Termux TUI/d; /alias vortex-ctl=/d' ~/.bashrc
+rm -rf ~/hyperion-ctl "$PREFIX/bin/hyperion-ctl"
+sed -i '/# Hyperion Kernel Termux TUI/d; /alias hyperion-ctl=/d' ~/.bashrc
 ```
 
 ## Notes & Disclaimer
