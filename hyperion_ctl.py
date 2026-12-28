@@ -7,8 +7,9 @@ Strictly focused on features NOT covered by Android Settings or typical
 kernel managers (SmartPack / FKM / EXKM):
   1. Drives & Filesystems (bypass Android vold): SD/OTG auto-detect,
      mount / unmount / format / fsck / fstrim (exFAT, NTFS, BTRFS,
-     HFS/HFS+, ISO9660, UDF, ext4, F2FS, vfat), CIFS/SMB & NFS shares,
-     SAF Directories manager, Auto-Mount log viewer, helper checker.
+     HFS/HFS+, ISO9660, UDF, ext4, F2FS, vfat), LUKS2 unlock/mount/lock,
+     CIFS/SMB & NFS shares, SAF Directories manager, Auto-Mount log viewer,
+     helper checker.
   2. USB HID Gadget (configfs): virtual keyboard & mouse enable/disable.
   3. Kernel Feature & Hardware Diagnostics (/proc/config.gz view + search,
      live USB/net/tty/js, export report to /sdcard/Download/).
@@ -35,14 +36,22 @@ import textwrap
 from pathlib import Path
 from typing import Callable, Optional
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 TERMUX_BIN = "/data/data/com.termux/files/usr/bin"
+TERMUX_LIB = "/data/data/com.termux/files/usr/lib"
+MODULE_CRYPTSETUP = Path("/data/adb/modules/hyperion-automount/bin/cryptsetup")
+TERMUX_CRYPTSETUP = Path("/data/data/com.termux/files/usr/bin/cryptsetup")
 DEFAULT_MNT_ROOT = Path("/mnt/media_rw")
 LINK_BASE = Path("/sdcard/External")
 DOWNLOAD_DIR = Path("/sdcard/Download")
 STATE_JSON = Path("/data/adb/hyperion-ctl/state.json")
 AUTOMOUNT_STATE_DIR = Path("/data/local/tmp/hyperion-automount-state")
 AUTOMOUNT_LOG = Path("/data/local/tmp/hyperion-automount.log")
+LUKS_STATE_DIR = Path("/data/local/tmp/hyperion-luks-state")
+LUKS_PROMPTED_DIR = Path("/data/local/tmp/hyperion-luks-prompted")
+APP_PKG = "io.github.ayankarmakar913.hyperion"
+ACTION_RCV = f"{APP_PKG}/.luks.LuksActionReceiver"
+LUKS_FS_TYPES = frozenset({"crypto_luks", "crypt_luks"})
 CONFIGFS_ROOT = Path("/config")
 GADGET_ROOT = CONFIGFS_ROOT / "usb_gadget"
 HYPERION_GADGET_NAME = "hyperion_hid"
@@ -95,6 +104,7 @@ FS_HELPERS: list[tuple[str, str, str]] = [
     ("mkfs.hfsplus", "hfsprogs", "HFS+ format (optional)"),
     ("mount.cifs", "cifs-utils", "CIFS/SMB mount helper"),
     ("mount.nfs", "nfs-utils", "NFS mount helper (optional)"),
+    ("cryptsetup", "cryptsetup", "LUKS2 encrypted drive unlock"),
     ("blkid", "util-linux", "Filesystem UUID/label detection"),
     ("fstrim", "util-linux", "TRIM mounted drives"),
 ]
@@ -452,13 +462,17 @@ def detect_removable_blocks() -> list[dict]:
 
         fstype = ""
         label = ""
+        uuid = ""
         info = blkid_info.get(name, "")
         m_type = re.search(r'TYPE="([^"]+)"', info)
         m_label = re.search(r'LABEL="([^"]+)"', info)
+        m_uuid = re.search(r'(?<![A-Z])UUID="([^"]+)"', info)
         if m_type:
             fstype = m_type.group(1)
         if m_label:
             label = m_label.group(1)
+        if m_uuid:
+            uuid = m_uuid.group(1)
 
         mnts = mnt_by_dev.get(str(dev_path), []) or mnt_by_dev.get(name, [])
         results.append({
@@ -470,6 +484,7 @@ def detect_removable_blocks() -> list[dict]:
             "ro": ro,
             "fstype": fstype or "unknown",
             "label": label,
+            "uuid": uuid,
             "mounts": mnts,
         })
     return results
@@ -579,7 +594,7 @@ class TUI:
     def _badge_attr(self, text: str) -> int:
         if any(t in text for t in ("[ERR]", "[FAIL]", "[OFF]", "[NO]", "DESTRUCTIVE")):
             return self.cp(5)
-        if any(t in text for t in ("[WARN]", "[MISS]", "[RO]", "[MOD]", "[MNT]")):
+        if any(t in text for t in ("[WARN]", "[MISS]", "[RO]", "[MOD]", "[MNT]", "[LUKS]")):
             return self.cp(4)
         if any(t in text for t in ("[ON]", "[ON ", "[OK]", "[RW]", "[WIFI]")):
             return self.cp(3)
@@ -1134,6 +1149,301 @@ def show_automount_log(ui: TUI) -> None:
         return
 
 
+# --------------------------------------------------------------------------
+# LUKS2 Encrypted Drive Helpers (parity with Hyperion Kernel Manager)
+# --------------------------------------------------------------------------
+
+def is_luks_fstype(fstype: str) -> bool:
+    return fstype.strip().lower() in LUKS_FS_TYPES
+
+
+def luks_state_key(uuid: str, device: str) -> str:
+    clean_uuid = uuid.strip()
+    return clean_uuid if clean_uuid else os.path.basename(device)
+
+
+def luks_default_mapper(uuid: str) -> str:
+    clean = re.sub(r"[^a-z0-9]", "", uuid.strip().lower())
+    return f"luks_{clean[:8]}" if len(clean) >= 8 else "luks_vol"
+
+
+def resolve_cryptsetup() -> tuple[Optional[str], Optional[dict[str, str]]]:
+    """Return (binary_path, env) matching hyperion-automount & Hyperion Manager."""
+    env = os.environ.copy()
+    if MODULE_CRYPTSETUP.is_file() and os.access(MODULE_CRYPTSETUP, os.X_OK):
+        return str(MODULE_CRYPTSETUP), env
+    if TERMUX_CRYPTSETUP.is_file() and os.access(TERMUX_CRYPTSETUP, os.X_OK):
+        cur_ld = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{TERMUX_LIB}:{cur_ld}" if cur_ld else TERMUX_LIB
+        return str(TERMUX_CRYPTSETUP), env
+    found = shutil.which("cryptsetup")
+    if found:
+        return found, env
+    return None, None
+
+
+def read_luks_states() -> list[dict]:
+    """Read unlocked LUKS2 state files from /data/local/tmp/hyperion-luks-state/."""
+    entries: list[dict] = []
+    if not LUKS_STATE_DIR.is_dir():
+        return entries
+    for sf in safe_iterdir(LUKS_STATE_DIR):
+        if not sf.is_file():
+            continue
+        parts = read_text(sf).split("|")
+        if len(parts) < 4:
+            continue
+        entries.append({
+            "key": sf.name,
+            "device": parts[0].strip(),
+            "uuid": parts[1].strip(),
+            "mapper": parts[2].strip(),
+            "mount_point": parts[3].strip(),
+            "link_path": parts[4].strip() if len(parts) >= 5 else "",
+        })
+    return entries
+
+
+def _blkid_field(dev_path: str, field: str) -> str:
+    if not shutil.which("blkid"):
+        return ""
+    rc, out, _ = run_cmd(["blkid", "-s", field, "-o", "value", dev_path], timeout=10)
+    if rc == 0 and out.strip():
+        return out.splitlines()[0].strip()
+    rc2, out2, _ = run_cmd(["blkid", dev_path], timeout=10)
+    if rc2 == 0 and out2:
+        m = re.search(rf'(?<![A-Z]){re.escape(field)}="([^"]+)"', out2)
+        if m:
+            return m.group(1).strip()
+    return ""
+
+
+def _zero_bytes(buf: bytearray) -> None:
+    for i in range(len(buf)):
+        buf[i] = 0
+
+
+def _notify_luks_cleaned(uuid: str, mapper: str = "") -> None:
+    if shutil.which("am"):
+        cmd = [
+            "am", "broadcast",
+            "-n", ACTION_RCV,
+            "-a", f"{APP_PKG}.ACTION_LUKS_CLEANED",
+            "--es", "uuid", uuid,
+        ]
+        if mapper:
+            cmd += ["--es", "mapper", mapper]
+        run_cmd(cmd, timeout=5)
+
+
+def luks_unlock_and_mount(ui: TUI, dev: dict) -> None:
+    """Unlock LUKS2 via stdin (no CLI arg or temp file) and mount with noatime."""
+    if is_internal_block(dev["name"]):
+        ui.message("Blocked", f"Refusing to unlock internal/protected device: {dev['name']}", "err")
+        return
+    cs_bin, cs_env = resolve_cryptsetup()
+    if not cs_bin or cs_env is None:
+        ui.message(
+            "Missing cryptsetup",
+            "cryptsetup not found.\nInstall in non-root Termux: pkg install cryptsetup",
+            "err",
+        )
+        return
+
+    uuid = dev.get("uuid") or _blkid_field(dev["path"], "UUID")
+    key = luks_state_key(uuid, dev["path"])
+    mapper = luks_default_mapper(uuid)
+    mapped_path = f"/dev/mapper/{mapper}"
+
+    pwd_str = ui.prompt(
+        f"Unlock LUKS2 ({dev['name']})",
+        f"Device: {dev['path']}\nUUID  : {uuid or '(unknown)'}\n\nEnter LUKS2 passphrase:",
+        "",
+        secret=True,
+    )
+    if not pwd_str:
+        return
+
+    pw_buf = bytearray(pwd_str.encode("utf-8"))
+    del pwd_str
+
+    try:
+        if not os.path.exists(mapped_path):
+            proc = subprocess.Popen(
+                [cs_bin, "open", "--key-file", "-", dev["path"], mapper],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=cs_env,
+            )
+            out_b, err_b = proc.communicate(input=bytes(pw_buf), timeout=60)
+            if proc.returncode != 0:
+                err_txt = (err_b or out_b).decode("utf-8", errors="replace").strip()
+                ui.message(
+                    "Unlock Failed",
+                    err_txt or f"cryptsetup open failed (exit {proc.returncode}). Wrong passphrase?",
+                    "err",
+                )
+                return
+    except Exception as exc:
+        ui.message("Unlock Error", str(exc), "err")
+        return
+    finally:
+        _zero_bytes(pw_buf)
+
+    # Probe inner filesystem & label (e.g. ext4 / AYAN)
+    fs_type = _blkid_field(mapped_path, "TYPE") or "ext4"
+    label = _blkid_field(mapped_path, "LABEL")
+    name = sanitize_name(label) or mapper
+    mnt_dir = str(DEFAULT_MNT_ROOT / name)
+    link_path = str(LINK_BASE / name)
+
+    mnt_opts_map = {
+        "ext4": "rw,noatime,nodev,nosuid",
+        "f2fs": "rw,noatime,nodev,nosuid",
+        "btrfs": "rw,noatime,compress=zstd",
+        "ntfs": "rw,noatime,umask=0000,utf8",
+        "exfat": "rw,noatime,umask=0000",
+        "iso9660": "ro,noatime",
+        "udf": "ro,noatime",
+        "hfs": "ro,noatime",
+        "hfsplus": "ro,noatime",
+        "squashfs": "ro,noatime",
+    }
+    mnt_opts = mnt_opts_map.get(fs_type, "noatime")
+
+    try:
+        Path(mnt_dir).mkdir(parents=True, exist_ok=True)
+        LINK_BASE.mkdir(parents=True, exist_ok=True)
+        LUKS_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        ui.message("Directory Error", str(exc), "err")
+        return
+
+    rc, _out, err = run_cmd(["mount", "-t", fs_type, "-o", mnt_opts, mapped_path, mnt_dir], timeout=30)
+    if rc != 0:
+        rc, _out, err = run_cmd(["mount", "-o", "noatime", mapped_path, mnt_dir], timeout=30)
+    if rc != 0:
+        # Roll back opened mapper cleanly
+        try:
+            Path(mnt_dir).rmdir()
+        except OSError:
+            pass
+        run_cmd([cs_bin, "close", mapper], timeout=20)
+        ui.message("Mount Failed", f"Unlocked, but mount failed:\n{err or f'exit {rc}'}", "err")
+        return
+
+    ensure_external_symlink(mnt_dir)
+    try:
+        (LUKS_STATE_DIR / key).write_text(
+            f"{dev['path']}|{uuid}|{mapper}|{mnt_dir}|{link_path}\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+    ui.message(
+        "LUKS2 Unlocked & Mounted",
+        f"[OK] {dev['path']} -> {mapped_path}\n"
+        f"     Mount : {mnt_dir} ({fs_type}, {mnt_opts})\n"
+        f"     Link  : {link_path}",
+        "ok",
+    )
+
+
+def luks_lock_and_eject(ui: TUI, entry: dict) -> None:
+    """Flush, unmount, close LUKS2 mapper, and remove symlink/state/notification."""
+    cs_bin, cs_env = resolve_cryptsetup()
+    if not cs_bin or cs_env is None:
+        ui.message(
+            "Missing cryptsetup",
+            "cryptsetup not found.\nInstall in non-root Termux: pkg install cryptsetup",
+            "err",
+        )
+        return
+
+    mapper = entry["mapper"]
+    mnt_dir = entry["mount_point"].rstrip("/")
+    uuid = entry["uuid"]
+    key = entry.get("key") or luks_state_key(uuid, entry.get("device", mapper))
+
+    if not ui.confirm(
+        f"Lock & Eject {mapper}",
+        f"Sync, unmount, and close:\n  Mount : {mnt_dir}\n  Mapper: {mapper}",
+    ):
+        return
+
+    run_cmd(["sync"], timeout=30)
+    mounts = get_mounts()
+    if any(tgt.rstrip("/") == mnt_dir for _s, tgt, _f, _o in mounts):
+        rc, out, err = run_cmd(["umount", mnt_dir], timeout=30)
+        if rc != 0:
+            ui.message("Unmount Busy / Failed", err or out or f"exit {rc}", "err")
+            return
+
+    proc = subprocess.run(
+        [cs_bin, "close", mapper],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=cs_env,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"
+        ui.message("Close Failed", msg, "err")
+        return
+
+    cleanup_mount_artifacts(mnt_dir)
+    for p in (LUKS_STATE_DIR / key, LUKS_PROMPTED_DIR / key):
+        try:
+            if p.exists():
+                p.unlink()
+        except OSError:
+            pass
+    _notify_luks_cleaned(uuid, mapper)
+    ui.message("Locked & Ejected", f"[OK] {mapper} closed and {mnt_dir} cleaned up.", "ok")
+
+
+def menu_luks(ui: TUI) -> None:
+    """Manage encrypted LUKS2 partitions (unlock/mount & Lock & Eject)."""
+    while True:
+        states = read_luks_states()
+        devs = detect_removable_blocks()
+        unlocked_devs = {s["device"] for s in states}
+        unlocked_uuids = {s["uuid"] for s in states if s["uuid"]}
+        locked_luks = [
+            d for d in devs
+            if is_luks_fstype(d["fstype"])
+            and d["path"] not in unlocked_devs
+            and (not d.get("uuid") or d["uuid"] not in unlocked_uuids)
+        ]
+
+        items: list[tuple[str, str]] = []
+        if states:
+            items.append(("sep_open", "Unlocked (tap to Lock & Eject)"))
+            for i, st in enumerate(states):
+                items.append((f"lock:{i}", f"[MNT] {st['mapper']} -> {st['mount_point']}"))
+        if locked_luks:
+            items.append(("sep_locked", "Locked (tap to Unlock & Mount)"))
+            for i, d in enumerate(locked_luks):
+                lbl = f" '{d['label']}'" if d["label"] else ""
+                items.append((f"unlock:{i}", f"[LUKS] {d['name']:<9} {d['size']:>8}{lbl}"))
+        if not states and not locked_luks:
+            items.append(("sep_none", "No LUKS2 drives detected"))
+        cs_bin, _ = resolve_cryptsetup()
+        sub = f"cryptsetup: {'OK' if cs_bin else 'MISSING'}"
+        sel = ui.menu("Encrypted (LUKS2) Drives", items, subtitle=sub)
+        if sel is None:
+            return
+        if sel == "__REFRESH__":
+            continue
+        if sel.startswith("lock:"):
+            luks_lock_and_eject(ui, states[int(sel.split(":")[1])])
+        elif sel.startswith("unlock:"):
+            luks_unlock_and_mount(ui, locked_luks[int(sel.split(":")[1])])
+
+
 def mount_block_flow(ui: TUI, dev: dict) -> None:
     fs_choices = [
         ("auto", "auto (let kernel probe)"),
@@ -1335,11 +1645,14 @@ def mount_nfs_flow(ui: TUI) -> None:
 def menu_drives(ui: TUI) -> None:
     while True:
         devs = detect_removable_blocks()
+        luks_states = read_luks_states()
         items: list[tuple[str, str]] = []
         for i, d in enumerate(devs):
             badges = []
             if d["mounts"]:
                 badges.append("[MNT]")
+            if is_luks_fstype(d["fstype"]):
+                badges.append("[LUKS]")
             if d["ro"]:
                 badges.append("[RO]")
             bstr = "".join(badges)
@@ -1349,8 +1662,9 @@ def menu_drives(ui: TUI) -> None:
         am_on = read_automount_enabled()
         saf_count = len(read_saf_roots())
         items += [
-            ("sep_sync", "Auto-Mount & SAF"),
+            ("sep_sync", "Auto-Mount, LUKS2 & SAF"),
             ("automount", f"Auto-Mount: [{'ON' if am_on else 'OFF'}] (state.json)"),
+            ("luks", f"Encrypted (LUKS2) Drives ({len(luks_states)} open)"),
             ("saf", f"SAF Directories ({saf_count} exposed)"),
             ("amlog", "View Auto-Mount log"),
             ("sep_net", "Network & Tools"),
@@ -1371,6 +1685,8 @@ def menu_drives(ui: TUI) -> None:
                 ui.message("Auto-Mount", f"[OK] Shared Auto-Mount set to {'ON' if not am_on else 'OFF'}\n({STATE_JSON})", "ok")
             else:
                 ui.message("Auto-Mount Error", f"[ERR] {err}", "err")
+        elif sel == "luks":
+            menu_luks(ui)
         elif sel == "saf":
             menu_saf_roots(ui)
         elif sel == "amlog":
@@ -1385,19 +1701,38 @@ def menu_drives(ui: TUI) -> None:
             check_helpers(ui)
         elif sel.startswith("dev:"):
             dev = devs[int(sel.split(":")[1])]
-            act = ui.menu(
-                f"{dev['name']} ({dev['size']})",
-                [
+            if is_luks_fstype(dev["fstype"]):
+                matched = next(
+                    (
+                        s for s in luks_states
+                        if s["device"] == dev["path"] or (dev.get("uuid") and s["uuid"] == dev["uuid"])
+                    ),
+                    None,
+                )
+                act_items = [
+                    ("lock" if matched else "unlock", "Lock & Eject (LUKS2)" if matched else "Unlock & Mount (LUKS2)"),
+                    ("info", "Show details"),
+                ]
+            else:
+                matched = None
+                act_items = [
                     ("mount", "Mount device"),
                     ("fsck", "Check filesystem (fsck, read-only)"),
                     ("fstrim", "TRIM mounted drive (fstrim -v)"),
                     ("format", "Format device (DESTRUCTIVE)"),
                     ("info", "Show details"),
-                ],
+                ]
+            act = ui.menu(
+                f"{dev['name']} ({dev['size']})",
+                act_items,
                 subtitle=f"{dev['path']} │ {dev['fstype']} │ {', '.join(dev['mounts']) or 'unmounted'}",
                 allow_refresh=False,
             )
-            if act == "mount":
+            if act == "unlock":
+                luks_unlock_and_mount(ui, dev)
+            elif act == "lock" and matched:
+                luks_lock_and_eject(ui, matched)
+            elif act == "mount":
                 mount_block_flow(ui, dev)
             elif act == "fsck":
                 fsck_block_flow(ui, dev)
@@ -1413,6 +1748,7 @@ def menu_drives(ui: TUI) -> None:
                     f"Partition : {'yes' if dev['is_part'] else 'no (whole disk)'}",
                     f"Mode      : {ro_tag}",
                     f"FS Type   : {dev['fstype']}",
+                    f"UUID      : {dev.get('uuid') or '(none)'}",
                     f"Label     : {dev['label'] or '(none)'}",
                     f"Mounts    : {', '.join(dev['mounts']) or '(not mounted)'}",
                 ]
