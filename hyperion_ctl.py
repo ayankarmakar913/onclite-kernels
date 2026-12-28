@@ -1245,9 +1245,26 @@ def luks_unlock_and_mount(ui: TUI, dev: dict) -> None:
     if not cs_bin or cs_env is None:
         ui.message(
             "Missing cryptsetup",
-            "cryptsetup not found.\nInstall in non-root Termux: pkg install cryptsetup",
+            "cryptsetup not found.\nInstall in non-root Termux: pkg install cryptsetup\n"
+            f"Or place a static arm64 binary at {MODULE_CRYPTSETUP}.",
             "err",
         )
+        return
+    try:
+        probe = subprocess.run(
+            [cs_bin, "--version"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=cs_env,
+            timeout=10,
+        )
+        if probe.returncode != 0:
+            err_txt = (probe.stderr or probe.stdout).strip() or f"exit {probe.returncode}"
+            ui.message("cryptsetup Error", f"Found {cs_bin}, but it failed to run:\n{err_txt}", "err")
+            return
+    except Exception as exc:
+        ui.message("cryptsetup Error", f"Found {cs_bin}, but it failed to run:\n{exc}", "err")
         return
 
     uuid = dev.get("uuid") or _blkid_field(dev["path"], "UUID")
@@ -1357,9 +1374,26 @@ def luks_lock_and_eject(ui: TUI, entry: dict) -> None:
     if not cs_bin or cs_env is None:
         ui.message(
             "Missing cryptsetup",
-            "cryptsetup not found.\nInstall in non-root Termux: pkg install cryptsetup",
+            "cryptsetup not found.\nInstall in non-root Termux: pkg install cryptsetup\n"
+            f"Or place a static arm64 binary at {MODULE_CRYPTSETUP}.",
             "err",
         )
+        return
+    try:
+        probe = subprocess.run(
+            [cs_bin, "--version"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=cs_env,
+            timeout=10,
+        )
+        if probe.returncode != 0:
+            err_txt = (probe.stderr or probe.stdout).strip() or f"exit {probe.returncode}"
+            ui.message("cryptsetup Error", f"Found {cs_bin}, but it failed to run:\n{err_txt}", "err")
+            return
+    except Exception as exc:
+        ui.message("cryptsetup Error", f"Found {cs_bin}, but it failed to run:\n{exc}", "err")
         return
 
     mapper = entry["mapper"]
