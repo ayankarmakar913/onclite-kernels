@@ -44,39 +44,41 @@ CPU is kept at **stock `1.8048 GHz` (no CPU overclock)** on both clusters across
 3. Flash the `.zip` in recovery and reboot to system.
 4. Install the matching **BakaSU manager APK** from the Releases page.
 
-## Termux TUI — Kernel Controls (`vortex_ctl.py`)
+## Termux TUI — Kernel Controls (`hyperion_ctl.py`)
 
-A lightweight root-only Python 3 (`curses`) TUI for managing drives/filesystems (bypassing `vold`), USB HID gadget (`configfs`), kernel diagnostics, and quick `sysctl` tuning.
+A lightweight root-only Python 3 (`curses`) TUI for managing drives/filesystems (bypassing `vold`), LUKS2 encrypted drives, SAF directories, USB HID gadget (`configfs`), kernel diagnostics, and quick `sysctl` tuning.
+
+*(Now maintained alongside **Hyperion Manager** and **Hyperion AutoMount** in [ayankarmakar913/hyperion-manager](https://github.com/ayankarmakar913/hyperion-manager).)*
 
 ### Install (run as normal non-root Termux user)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ayankarmakar913/onclite-kernels/main/install-tui.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ayankarmakar913/hyperion-manager/main/tui/install-tui.sh | bash
 ```
 
-Optional filesystem helper packages (run as normal non-root Termux user):
+Optional filesystem / LUKS helper packages (run as normal non-root Termux user):
 
 ```bash
-pkg install ntfs-3g exfatprogs dosfstools e2fsprogs util-linux cifs-utils
+pkg install ntfs-3g exfatprogs dosfstools e2fsprogs util-linux cifs-utils cryptsetup
 ```
 
 ### Usage
 
 ```bash
-vortex-ctl
+hyperion-ctl
 ```
 
 or run directly:
 
 ```bash
-su -c "python3 ~/vortex-ctl/vortex_ctl.py"
+su -c "python3 ~/hyperion-ctl/hyperion_ctl.py"
 ```
 
 ### Uninstall
 
 ```bash
-rm -rf ~/vortex-ctl "$PREFIX/bin/vortex-ctl"
-sed -i '/# Vortex Kernel Termux TUI/d; /alias vortex-ctl=/d' ~/.bashrc
+rm -rf ~/hyperion-ctl "$PREFIX/bin/hyperion-ctl"
+sed -i '/# Hyperion Kernel Termux TUI/d; /alias hyperion-ctl=/d' ~/.bashrc
 ```
 
 ## Notes & Disclaimer
